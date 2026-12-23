@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <title>the.earth.meteo</title>
+    <meta charset="UTF-8">
+    <link rel="shortcut icon" href="./files/favicon.ico">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="Interactive 3D Earth with GPU wind streamlines and mean sea-level pressure isobars from ERA5.">
+    <style>
+:root {
+  color-scheme: dark;
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  background: #05080c;
+  color: #f2f5f7;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#scene-container {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  min-height: 100dvh;
+  overscroll-behavior: none;
+}
+
+canvas {
+  display: block;
+  touch-action: none;
+}
+
+a {
+  color: #9ac7e8;
+  text-underline-offset: 3px;
+  pointer-events: auto;
+}
+
+a:hover {
+  color: #d7ecfa;
+}
+
+a:focus-visible {
+  outline: 2px solid #d7ecfa;
+  outline-offset: 3px;
+}
+
+#info {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: calc(16px + env(safe-area-inset-top)) 16px 16px;
+  text-align: center;
+  pointer-events: none;
+  user-select: none;
+  text-shadow: 0 1px 8px #000;
+}
+
+#info strong {
+  font-size: 14px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+#info span {
+  font-size: 12px;
+  line-height: 1.5;
+  color: #d4dce2;
+}
+
+#tile-status {
+  position: fixed;
+  left: max(12px, env(safe-area-inset-left));
+  bottom: max(12px, env(safe-area-inset-bottom));
+  z-index: 2;
+  max-width: calc(100vw - 24px);
+  padding: 7px 10px;
+  border: 1px solid rgb(255 255 255 / 14%);
+  border-radius: 3px;
+  background: rgb(5 8 12 / 72%);
+  color: #d4dce2;
+  font-size: 11px;
+  line-height: 1.4;
+  pointer-events: none;
+  backdrop-filter: blur(6px);
+}
+
+#tile-status[data-state="loading"]::before {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-right: 7px;
+  border-radius: 50%;
+  background: #9ac7e8;
+  vertical-align: 1px;
+  animation: pulse 1s ease-in-out infinite alternate;
+}
+
+#tile-status[data-state="error"] {
+  color: #ffd1c8;
+}
+
+#wind-legend {
+  position: fixed;
+  left: 50%;
+  bottom: max(12px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 10px;
+  border: 1px solid rgb(255 255 255 / 14%);
+  border-radius: 3px;
+  background: rgb(5 8 12 / 72%);
+  color: #d4dce2;
+  font-size: 10px;
+  pointer-events: none;
+  user-select: none;
+  backdrop-filter: blur(6px);
+}
+
+#wind-legend[hidden] {
+  display: none;
+}
+
+.wind-legend-bar {
+  width: 210px;
+  height: 6px;
+  border-radius: 3px;
+  background: linear-gradient(
+    90deg,
+    rgb(245 249 255) 0%,
+    rgb(82 143 255) 26%,
+    rgb(242 222 230) 42%,
+    rgb(255 204 51) 58%,
+    rgb(255 117 26) 78%,
+    rgb(240 36 41) 100%
+  );
+}
+
+.wind-legend-ticks {
+  display: flex;
+  justify-content: space-between;
+  color: #b9c5cf;
+  letter-spacing: 0.02em;
+}
+
+.dg.ac {
+  z-index: 3 !important;
+  user-select: none;
+}
+
+#about-open {
+  position: fixed;
+  right: max(12px, env(safe-area-inset-right));
+  bottom: max(12px, env(safe-area-inset-bottom));
+  z-index: 2;
+  padding: 7px 10px;
+  border: 1px solid rgb(255 255 255 / 14%);
+  border-radius: 3px;
+  background: rgb(5 8 12 / 72%);
+  color: #d4dce2;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  backdrop-filter: blur(6px);
+}
+
+#about-open:hover,
+#about-open:focus-visible {
+  color: #f2f5f7;
+  border-color: #9ac7e8;
+  outline: none;
+}
+
+#about {
+  width: min(560px, calc(100vw - 32px));
+  max-height: calc(100dvh - 48px);
+  padding: 20px 22px;
+  border: 1px solid rgb(255 255 255 / 14%);
+  border-radius: 4px;
+  background: rgb(5 8 12 / 92%);
+  color: #d4dce2;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-y: auto;
+}
+
+#about::backdrop {
+  background: rgb(0 0 0 / 55%);
+}
+
+#about h2 {
+  margin: 0 0 10px;
+  color: #f2f5f7;
+  font-size: 14px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+#about h3 {
+  margin: 14px 0 4px;
+  color: #f2f5f7;
+  font-size: 12px;
+}
+
+#about p,
+#about ul {
+  margin: 0 0 6px;
+}
+
+#about ul {
+  padding-left: 18px;
+}
+
+#about-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  background: none;
+  color: #d4dce2;
+  font-size: 18px;
+  cursor: pointer;
+}
+
+#about-close:focus-visible {
+  outline: 2px solid #d7ecfa;
+}
+
+@keyframes pulse {
+  to { opacity: 0.25; }
+}
+
+@media (max-width: 720px) {
+  #wind-legend {
+    bottom: calc(46px + env(safe-area-inset-bottom));
+  }
+}
+
+@media (max-width: 600px) {
+  #info {
+    align-items: flex-start;
+    max-width: calc(100% - 24px);
+    padding-top: calc(34px + env(safe-area-inset-top));
+    text-align: left;
+  }
+
+  #tile-status {
+    max-width: calc(100vw - 120px);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #tile-status[data-state="loading"]::before {
+    animation: none;
+  }
+}
+
+    </style>
+  </head>
+  <body>
+    <main id="scene-container" aria-label="Interactive three-dimensional Earth meteorology viewer"></main>
+
+    <header id="info">
+      <strong>the.earth.meteo</strong>
+      <span>ERA5 10 m wind &amp; mean sea-level pressure · 2020-02-09 12Z (Storm Ciara)</span>
+    </header>
+
+    <output id="tile-status" aria-live="polite">Preparing satellite tiles…</output>
+
+    <aside id="wind-legend" aria-label="10 m wind speed scale">
+      <div class="wind-legend-bar"></div>
+      <div class="wind-legend-ticks">
+        <span>0</span>
+        <span>6</span>
+        <span>12</span>
+        <span>18</span>
+        <span>24+ m/s</span>
+      </div>
+    </aside>
+
+    <button id="about-open" type="button" aria-haspopup="dialog" aria-controls="about">About</button>
+
+    <dialog id="about" aria-labelledby="about-title">
+      <button id="about-close" type="button" aria-label="Close">×</button>
+      <h2 id="about-title">the.earth.meteo</h2>
+      <p>Interactive 3D Earth visualization of global surface meteorology using custom WebGL/GLSL shaders.</p>
+      <ul>
+        <li><strong>Wind streamlines</strong>: GPU ping-pong FBO RK2 tangent-plane advection with a 5-band zoom-adaptive particle pyramid locked to the globe surface — seamless field density from global view down to coastal straits without resetting trails.</li>
+        <li><strong>Pressure isobars</strong>: real-time fragment-shader contours from mean sea-level pressure using 9-tap Gaussian smoothing and screen-space <code>fwidth()</code> constant-width anti-aliasing (2.5 / 5 / 10 hPa).</li>
+        <li><strong>Real-time Sun &amp; terminator</strong>: USNO/NOAA astronomical subsolar ephemeris locked to current UTC time for accurate sunrise and sunset positioning.</li>
+        <li><strong>Compact data format</strong>: 1024×512 lossless 8-bit RGBA PNG (<code>R=u10</code>, <code>G=v10</code>, <code>B=msl</code>, <code>A=precip</code>) with JSON quantization metadata in a PNG <code>tEXt</code> chunk (~715 KiB), decoded directly into a non-premultiplied <code>DataTexture</code>.</li>
+        <li><strong>Sample scene</strong>: ECMWF ERA5 global reanalysis for <code>2020-02-09 12:00 UTC</code> (Storm Ciara, 945 hPa core in the North Atlantic).</li>
+      </ul>
+      <h3>URL query overrides</h3>
+      <ul>
+        <li><code>?lat=40&amp;lon=14&amp;dist=340</code> — initial camera position</li>
+        <li><code>?time=2026-06-21T18:00:00Z</code> — override UTC solar timestamp (defaults to live clock)</li>
+        <li><code>?density=0.5</code> — initial wind field density scale (0.2–1.0)</li>
+        <li><code>?mobile=1</code> / <code>?mobile=0</code> — force mobile or desktop tier</li>
+      </ul>
+    </dialog>
+
+    <script>
+      const about = document.getElementById('about');
+      document.getElementById('about-open').addEventListener('click', () => about.showModal());
+      document.getElementById('about-close').addEventListener('click', () => about.close());
+      about.addEventListener('click', event => { if (event.target === about) about.close(); });
+    </script>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
