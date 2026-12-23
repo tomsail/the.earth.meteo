@@ -33,7 +33,10 @@ function createControls(camera, canvas, rotation) {
 
 function initParams() {
   const windCfg = getWindTierConfig();
+  const qSource = new URLSearchParams(window.location.search).get('source');
+  const meteoSource = qSource === 'cmems' ? 'cmems' : 'era5';
   return {
+    meteoSource,
     sunLight: 2,
     earthRotation: 0,
     showClouds: false,
@@ -61,10 +64,19 @@ function syncWindLegend(params) {
   el.hidden = !params.showWind || params.windStyle !== 'speed';
 }
 
-function initGui(params) {
+function initGui(params, earth) {
   const gui = new GUI({ width: 270 });
   gui.close();
 
+  gui
+    .add(params, 'meteoSource', {
+      'ERA5 · Storm Ciara': 'era5',
+      'CMEMS · Live NRT': 'cmems',
+    })
+    .name('Data source')
+    .onChange(source => {
+      if (earth) earth.setMeteoSource(source);
+    });
   gui.add(params, 'earthRotation', 0, 0.0006).name('Rotation speed');
   gui.add(params, 'showClouds').name('Show clouds');
   gui.add(params, 'satelliteMix', 0, 1, 0.01).name('Satellite blend');

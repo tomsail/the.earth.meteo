@@ -139,6 +139,7 @@ export class PressureIsobars {
   constructor({ radius, params }) {
     this.params = params;
     this.ready = false;
+    this.hasMsl = false;
     this._cameraLocal = new THREE.Vector3();
     this._sunLocal = new THREE.Vector3(1, 0, 0);
 
@@ -172,17 +173,26 @@ export class PressureIsobars {
 
   setRaster(raster) {
     const { texture, width, height, metadata } = raster;
-    const mslCh = metadata.channels.b;
+    const mslCh = metadata?.channels?.b;
+    if (!mslCh) {
+      this.hasMsl = false;
+      this.mesh.visible = false;
+      return;
+    }
     const u = this.material.uniforms;
     u.uMeteoTex.value = texture;
     u.uMeteoSize.value.set(width, height);
     u.uMslRangePa.value.set(mslCh.min, mslCh.max);
+    this.hasMsl = true;
     this.ready = true;
     this.mesh.visible = Boolean(this.params.showIsobars);
   }
 
   update(camera, sunPosition, parentGlobe) {
-    if (!this.ready) return;
+    if (!this.ready || !this.hasMsl) {
+      this.mesh.visible = false;
+      return;
+    }
     const visible = Boolean(this.params.showIsobars);
     this.mesh.visible = visible;
     if (!visible) return;

@@ -35,7 +35,7 @@ class World {
 
     this.resizer = new Resizer(container, this.camera, this.renderer);
 
-    this.gui = initGui(this.params);
+    this.gui = initGui(this.params, this.earth);
     if (!mobile && window.innerWidth > 600) this.gui.open();
   }
 

@@ -3,13 +3,27 @@ import { TileManager } from '../systems/tiles/TileManager.js';
 import { createGlobeMaterial } from './globeMaterial.js';
 import { isMobileDevice } from '../systems/deviceTier.js';
 import { loadMeteoRaster } from '../systems/meteoRaster.js';
+import { loadCmemsWindRaster } from '../systems/cmemsRaster.js';
 import { WindParticles } from './windParticles.js';
 import { PressureIsobars } from './pressureIsobars.js';
 
 const EARTH_R = 6.371; // in thousands of km
 const SCALE = 40;
-const METEO_RASTER_URL = 'textures/meteo/era5_20200209_12z_uvpp.png';
+const ERA5_RASTER_URL = './textures/meteo/era5_20200209_12z_uvpp.png';
 const textureLoader = new THREE.TextureLoader();
+
+function formatUtcStamp(iso) {
+  if (!iso) return 'latest NRT';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const pad = n => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}Z`;
+}
+
+function setSubtitle(text) {
+  const el = document.getElementById('info-subtitle');
+  if (el) el.textContent = text;
+}
 
 class Earth {
   constructor(params, renderer) {
@@ -18,6 +32,8 @@ class Earth {
     this.mobile = isMobileDevice();
     this.cloudsLoaded = false;
     this.sphereCloudsMesh = null;
+    this.rasterCache = new Map();
+    this._sourceSeq = 0;
 
     const atmoShader = {
       side: THREE.BackSide,
@@ -80,7 +96,7 @@ class Earth {
     this.loadSpec();
     this.loadTerrain();
 
-    this.earthDay = textureLoader.load('textures/planets/earth_day_2048.jpg');
+    this.earthDay = textureLoader.load('./textures/planets/earth_day_2048.jpg');
     this.earthDay.encoding = THREE.sRGBEncoding;
     if (this.mobile) {
       this.earthDay.generateMipmaps = false;
@@ -108,17 +124,43 @@ class Earth {
     });
     this.sphereMesh.add(this.windParticles.mesh);
 
-    this._loadMeteoRaster();
+    this.setMeteoSource(this.params.meteoSource || 'era5');
   }
 
-  async _loadMeteoRaster() {
+  async setMeteoSource(sourceId) {
+    const seq = ++this._sourceSeq;
+    const isCmems = sourceId === 'cmems';
+
+    if (!this.rasterCache.has(sourceId)) {
+      setSubtitle(
+        isCmems
+          ? 'Loading Copernicus Marine NRT 10 m wind…'
+          : 'Loading ERA5 10 m wind & sea-level pressure…',
+      );
+    }
+
     try {
-      const raster = await loadMeteoRaster(METEO_RASTER_URL);
+      let raster = this.rasterCache.get(sourceId);
+      if (!raster) {
+        raster = isCmems ? await loadCmemsWindRaster() : await loadMeteoRaster(ERA5_RASTER_URL);
+        this.rasterCache.set(sourceId, raster);
+      }
+      if (seq !== this._sourceSeq) return;
+
       this.meteoRaster = raster;
       this.pressureIsobars.setRaster(raster);
       this.windParticles.setRaster(raster);
+
+      if (isCmems) {
+        const stamp = formatUtcStamp(raster.metadata?.time);
+        setSubtitle(`Copernicus Marine L4 NRT 10 m wind · ${stamp} (no MSLP isobars)`);
+      } else {
+        setSubtitle('ERA5 10 m wind & mean sea-level pressure · 2020-02-09 12Z (Storm Ciara)');
+      }
     } catch (error) {
-      console.error('Earth: failed to load meteo raster', error);
+      if (seq !== this._sourceSeq) return;
+      console.error(`Earth: failed to load meteo source "${sourceId}"`, error);
+      setSubtitle(`Failed to load ${isCmems ? 'Copernicus Marine NRT' : 'ERA5'} wind`);
     }
   }
 
@@ -157,7 +199,7 @@ class Earth {
   _ensureClouds() {
     if (this.cloudsLoaded || !this._scene) return;
     this.cloudsLoaded = true;
-    const clouds = textureLoader.load('textures/planets/earth_clouds_2048.png');
+    const clouds = textureLoader.load('./textures/planets/earth_clouds_2048.png');
     clouds.encoding = THREE.sRGBEncoding;
     if (this.mobile) {
       clouds.generateMipmaps = false;
@@ -190,7 +232,7 @@ class Earth {
   }
 
   loadSpec() {
-    textureLoader.load('textures/planets/earth_specular_2048.jpg', tex => {
+    textureLoader.load('./textures/planets/earth_specular_2048.jpg', tex => {
       tex.encoding = THREE.sRGBEncoding;
       if (this.mobile) {
         tex.generateMipmaps = false;
@@ -202,7 +244,7 @@ class Earth {
   }
 
   loadTerrain() {
-    textureLoader.load('textures/planets/earth_normal_2048.jpg', tex => {
+    textureLoader.load('./textures/planets/earth_normal_2048.jpg', tex => {
       if (this.mobile) {
         tex.generateMipmaps = false;
         tex.minFilter = THREE.LinearFilter;
@@ -224,7 +266,7 @@ class Earth {
     // Fade 2048px low-res bump & specular maps when zoomed into high-res Esri tiles (eliminates 20 km specular blocks)
     const lowResFade = THREE.MathUtils.clamp((dist - 360) / (560 - 360), 0, 1);
     this.sphereMesh.material.bumpScale = params.mapHeight * lowResFade;
-    this.sphereMesh.material.specular.setScalar(0.22 * lowResFade);
+    this.sphereMesh.material.specular.setScalar(0.11 * lowResFade);
     this.tileUniforms.uTerrainStrength.value = params.mapHeight / 1.8;
   }
 }

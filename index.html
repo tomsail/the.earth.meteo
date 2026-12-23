@@ -281,7 +281,7 @@ a:focus-visible {
 
     <header id="info">
       <strong>the.earth.meteo</strong>
-      <span>ERA5 10 m wind &amp; mean sea-level pressure · 2020-02-09 12Z (Storm Ciara)</span>
+      <span id="info-subtitle">ERA5 10 m wind &amp; mean sea-level pressure · 2020-02-09 12Z (Storm Ciara)</span>
     </header>
 
     <output id="tile-status" aria-live="polite">Preparing satellite tiles…</output>
@@ -312,6 +312,7 @@ a:focus-visible {
       </ul>
       <h3>URL query overrides</h3>
       <ul>
+        <li><code>?source=cmems</code> / <code>?source=era5</code> — start with live Copernicus Marine NRT wind or ERA5 Storm Ciara</li>
         <li><code>?lat=40&amp;lon=14&amp;dist=340</code> — initial camera position</li>
         <li><code>?time=2026-06-21T18:00:00Z</code> — override UTC solar timestamp (defaults to live clock)</li>
         <li><code>?density=0.5</code> — initial wind field density scale (0.2–1.0)</li>

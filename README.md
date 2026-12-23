@@ -14,6 +14,8 @@ Interactive 3D Earth meteorology viewer built with Three.js and custom WebGL/GLS
 - **Shader pressure isobars** (`src/World/components/pressureIsobars.js`):
   - Reads mean sea-level pressure (`msl`) from the shared meteo raster's `B` channel with a 9-tap bilinear Gaussian filter to eliminate 8-bit quantization steps.
   - Constant screen-space pixel width via `fwidth()` in 3D sphere coordinates (zero antimeridian seam, zero polar pinching), with configurable interval (`2.5 / 5 / 10 hPa`), bold major contours (`10` or `20 hPa`, always aligned on `1000 hPa`), dark cartographic casing, and `Classic` / `Pressure` styles.
+- **Live Copernicus Marine (CMEMS) NRT wind source toggle** (`src/World/systems/cmemsRaster.js`):
+  - Zero-backend live hourly global 10 m wind directly from Copernicus Marine `teroWmts` (`WIND_GLO_PHY_L4_NRT_012_004/cmems_obs-wind_glo_phy_nrt_l4_0.125deg_PT1H_202207`) via `EPSG:4326@2x` (`1024×512` desktop) / `EPSG:4326` (`512×256` mobile) `STYLE=cmap:gray,range:-25/25`, inverted through a calibrated CIELAB `L*` LUT (`< 0.15 m/s` accuracy) into the same `THREE.DataTexture` pipeline.
 - **Compact 4-channel RGBA meteorological raster** (`scripts/meteo-to-rgba.py`, `src/World/systems/meteoRaster.js`):
   - Packs `R = u10`, `G = v10`, `B = msl`, `A = precip` into one lossless Paeth-filtered 8-bit RGBA PNG (~715 KiB at `1024×512`) with exact quantization metadata stored in an embedded PNG `tEXt` chunk (`meteo` key).
   - Pure-JS PNG decoder (`DecompressionStream('deflate')`) builds a raw non-premultiplied `THREE.DataTexture` so dry pixels (`A = 0`) never corrupt `R/G/B`.
@@ -54,6 +56,7 @@ python scripts/meteo-to-rgba.py --download-era5 20200209 --hour 12 \
 
 ## URL query overrides
 
+- `?source=cmems` / `?source=era5` — start directly on live Copernicus Marine NRT wind or ERA5 Storm Ciara
 - `?lat=40&lon=14&dist=340` — initial camera latitude, longitude, and distance
 - `?time=2026-06-21T18:00:00Z` — override UTC timestamp for Sun / sunrise-sunset terminator (defaults to live UTC clock)
 - `?density=0.5` — initial wind field density scale (`0.2`–`1.0`)
