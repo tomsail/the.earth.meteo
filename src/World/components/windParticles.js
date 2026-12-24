@@ -82,16 +82,43 @@ vec4 getBandInfo(float pid, vec4 bandEnds, float maxParticles, vec4 bandWeights,
   return vec4(4.0, (pid - bandEnds.w) / max(maxParticles - bandEnds.w, 1.0), bandWeights.w, bandMinCos.w);
 }
 
-vec2 sphereToWindUv(vec3 p, vec2 windSize) {
+vec2 sphereToGlobalUv(vec3 p) {
   float lat = asin(clamp(p.y, -1.0, 1.0));
   float u = fract(atan(p.z, -p.x) / WIND_TWO_PI);
   float v = lat / WIND_PI + 0.5;
-  float texU = u + 0.5 / windSize.x;
-  float texV = mix(0.5 / windSize.y, 1.0 - 0.5 / windSize.y, v);
+  return vec2(u, v);
+}
+
+vec2 sphereToWindUv(vec3 p, vec2 windSize) {
+  vec2 gUv = sphereToGlobalUv(p);
+  float texU = gUv.x + 0.5 / windSize.x;
+  float texV = mix(0.5 / windSize.y, 1.0 - 0.5 / windSize.y, gUv.y);
   return vec2(texU, texV);
 }
 
-vec2 sampleWindMps(sampler2D windTex, vec3 p, vec2 windSize, vec2 uRange, vec2 vRange) {
+vec2 sampleWindMpsLayered(
+  sampler2D windTex,
+  vec2 windSize,
+  sampler2D regTex,
+  vec2 regSize,
+  vec4 regBounds,
+  float regEnabled,
+  vec3 p,
+  vec2 uRange,
+  vec2 vRange
+) {
+  vec2 gUv = sphereToGlobalUv(p);
+  if (regEnabled > 0.5) {
+    vec2 span = max(regBounds.zw - regBounds.xy, vec2(1e-5));
+    vec2 rUv = (gUv - regBounds.xy) / span;
+    if (rUv.x > 0.002 && rUv.x < 0.998 && rUv.y > 0.002 && rUv.y < 0.998) {
+      vec2 clamped = clamp(rUv, 0.5 / regSize, 1.0 - 0.5 / regSize);
+      vec4 reg = texture2D(regTex, clamped);
+      if (reg.a > 0.45) {
+        return vec2(mix(uRange.x, uRange.y, reg.x), mix(vRange.x, vRange.y, reg.y));
+      }
+    }
+  }
   vec2 rg = texture2D(windTex, sphereToWindUv(p, windSize)).rg;
   return vec2(mix(uRange.x, uRange.y, rg.x), mix(vRange.x, vRange.y, rg.y));
 }
@@ -139,8 +166,12 @@ const SIM_FRAGMENT_SHADER = `
 ${COMMON_GLSL}
 uniform sampler2D uStateTex;
 uniform sampler2D uWindTex;
+uniform sampler2D uRegWindTex;
 uniform vec2 uFboSize;
 uniform vec2 uWindSize;
+uniform vec2 uRegWindSize;
+uniform vec4 uRegUvBounds;
+uniform float uRegEnabled;
 uniform vec2 uURange;
 uniform vec2 uVRange;
 uniform float uTrailLen;
@@ -225,12 +256,12 @@ void main() {
   if (k < 0.5) {
     float stepScale = uDt * uSpeedScale * ${BASE_ADVECT_RAD_PER_MPS.toFixed(6)};
 
-    vec2 w0 = sampleWindMps(uWindTex, pHead0, uWindSize, uURange, uVRange);
+    vec2 w0 = sampleWindMpsLayered(uWindTex, uWindSize, uRegWindTex, uRegWindSize, uRegUvBounds, uRegEnabled, pHead0, uURange, uVRange);
     vec3 e0 = sphereEast(pHead0);
     vec3 n0 = cross(pHead0, e0);
     vec3 pMid = normalize(pHead0 + (w0.x * e0 + w0.y * n0) * (0.5 * stepScale));
 
-    vec2 w1 = sampleWindMps(uWindTex, pMid, uWindSize, uURange, uVRange);
+    vec2 w1 = sampleWindMpsLayered(uWindTex, uWindSize, uRegWindTex, uRegWindSize, uRegUvBounds, uRegEnabled, pMid, uURange, uVRange);
     vec3 e1 = sphereEast(pMid);
     vec3 n1 = cross(pMid, e1);
     vec3 pNext = normalize(pHead0 + (w1.x * e1 + w1.y * n1) * stepScale);
@@ -238,7 +269,7 @@ void main() {
     gl_FragColor = vec4(pNext, nextLife);
   } else if (uShift > 0.5) {
     if (k < 1.5) {
-      float spd = length(sampleWindMps(uWindTex, pHead0, uWindSize, uURange, uVRange));
+      float spd = length(sampleWindMpsLayered(uWindTex, uWindSize, uRegWindTex, uRegWindSize, uRegUvBounds, uRegEnabled, pHead0, uURange, uVRange));
       gl_FragColor = vec4(pHead0, spd);
     } else {
       vec4 prevSlot = fetchNode(blockX, rowY, k - 1.0);
@@ -597,6 +628,7 @@ export class WindParticles {
     this.rasterReady = false;
     this.initialized = false;
     this.failed = false;
+    this.available = true;
 
     this.config = getWindTierConfig();
     this.bands = this.config.bands;
@@ -671,14 +703,21 @@ export class WindParticles {
       depthWrite: false,
     });
 
+    this._dummyTex = new THREE.DataTexture(new Uint8Array([128, 128, 128, 0]), 1, 1, THREE.RGBAFormat);
+    this._dummyTex.needsUpdate = true;
+
     this.simMaterial = new THREE.ShaderMaterial({
       vertexShader: SIM_VERTEX_SHADER,
       fragmentShader: SIM_FRAGMENT_SHADER,
       uniforms: {
         uStateTex: { value: null },
-        uWindTex: { value: null },
+        uWindTex: { value: this._dummyTex },
+        uRegWindTex: { value: this._dummyTex },
         uFboSize: { value: new THREE.Vector2(this.fboWidth, this.fboHeight) },
         uWindSize: { value: new THREE.Vector2(1024, 512) },
+        uRegWindSize: { value: new THREE.Vector2(1, 1) },
+        uRegUvBounds: { value: new THREE.Vector4(0, 0, 1, 1) },
+        uRegEnabled: { value: 0 },
         uURange: { value: new THREE.Vector2(-25, 25) },
         uVRange: { value: new THREE.Vector2(-25, 25) },
         uTrailLen: { value: this.trailLen },
@@ -756,6 +795,30 @@ export class WindParticles {
     this.rasterReady = true;
   }
 
+  setRegionalRaster(raster) {
+    if (this.failed) return;
+    if (!raster) {
+      this.clearRegionalRaster();
+      return;
+    }
+    const u = this.simMaterial.uniforms;
+    u.uRegWindTex.value = raster.texture;
+    u.uRegWindSize.value.set(raster.width, raster.height);
+    u.uRegUvBounds.value.set(
+      raster.uvBounds[0],
+      raster.uvBounds[1],
+      raster.uvBounds[2],
+      raster.uvBounds[3],
+    );
+    u.uRegEnabled.value = 1;
+  }
+
+  clearRegionalRaster() {
+    if (this.failed) return;
+    this.simMaterial.uniforms.uRegWindTex.value = this._dummyTex;
+    this.simMaterial.uniforms.uRegEnabled.value = 0;
+  }
+
   _runPass(material, writeRT) {
     const renderer = this.renderer;
     const prevTarget = renderer.getRenderTarget();
@@ -801,7 +864,7 @@ export class WindParticles {
     }
 
     // Tighten the innermost Local band cap gracefully at ultra-close coastal/port zooms (<2.5 deg)
-    const localCapDeg = THREE.MathUtils.clamp(visDeg * 1.45, 0.85, this.bands[4].capDeg);
+    const localCapDeg = THREE.MathUtils.clamp(visDeg * 1.65, 0.25, this.bands[4].capDeg);
     this.bandMinCos.w = Math.cos(localCapDeg * DEG2RAD);
 
     // Off-screen cone cull with generous widescreen corner margin
@@ -852,6 +915,11 @@ export class WindParticles {
     this.mesh.visible = Boolean(this.params.showWind);
   }
 
+  setAvailable(available) {
+    this.available = Boolean(available);
+    if (!this.available && this.mesh) this.mesh.visible = false;
+  }
+
   update(dt, camera, sunPosition, parentGlobe) {
     if (!this.rasterReady || this.failed) return;
 
@@ -859,7 +927,7 @@ export class WindParticles {
       this._initializeState(camera, parentGlobe);
     }
 
-    const visible = Boolean(this.params.showWind);
+    const visible = this.available && Boolean(this.params.showWind);
     this.mesh.visible = visible;
     if (!visible) return;
 

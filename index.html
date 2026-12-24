@@ -5,7 +5,7 @@
     <meta charset="UTF-8">
     <link rel="shortcut icon" href="./files/favicon.ico">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="description" content="Interactive 3D Earth with GPU wind streamlines and mean sea-level pressure isobars from ERA5.">
+    <meta name="description" content="Interactive 3D Earth with Copernicus Marine global 10 m wind streamlines, propagating ocean wave crests, significant wave height, and solar terminator.">
     <style>
 :root {
   color-scheme: dark;
@@ -111,12 +111,786 @@ a:focus-visible {
   color: #ffd1c8;
 }
 
-#wind-legend {
+#zoom-control {
+  position: fixed;
+  left: max(12px, env(safe-area-inset-left));
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid rgb(255 255 255 / 16%);
+  border-radius: 4px;
+  background: rgb(5 8 12 / 80%);
+  color: #f2f5f7;
+  user-select: none;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 4px 18px rgb(0 0 0 / 35%);
+}
+
+.zoom-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 28px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: #e4ecf2;
+  font: inherit;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.zoom-btn:hover:not(:disabled),
+.zoom-btn:focus-visible:not(:disabled) {
+  background: rgb(154 199 232 / 14%);
+  border-color: rgb(154 199 232 / 45%);
+  color: #fff;
+  outline: none;
+}
+
+.zoom-btn:active:not(:disabled),
+.zoom-btn.is-active:not(:disabled) {
+  background: rgb(154 199 232 / 28%);
+  border-color: #9ac7e8;
+  color: #fff;
+}
+
+.zoom-btn:disabled {
+  opacity: 0.32;
+  cursor: default;
+}
+
+#zoom-track {
+  position: relative;
+  width: 28px;
+  height: 132px;
+  margin: 4px 0;
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+#zoom-track:focus-visible {
+  outline: 1px solid #9ac7e8;
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+.zoom-rail {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 4px;
+  transform: translateX(-50%);
+  border-radius: 2px;
+  background: rgb(255 255 255 / 16%);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+#zoom-fill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 0%;
+  border-radius: 2px;
+  background: linear-gradient(0deg, #3b82c4, #9ac7e8);
+  pointer-events: none;
+}
+
+#zoom-thumb {
+  position: absolute;
+  left: 50%;
+  bottom: 0%;
+  width: 14px;
+  height: 14px;
+  transform: translate(-50%, 50%);
+  border: 2px solid #9ac7e8;
+  border-radius: 50%;
+  background: #0c1724;
+  box-shadow: 0 0 8px rgb(154 199 232 / 45%);
+  pointer-events: none;
+  transition: transform 100ms ease, background 100ms ease;
+}
+
+#zoom-track:hover #zoom-thumb,
+#zoom-track.is-dragging #zoom-thumb {
+  transform: translate(-50%, 50%) scale(1.18);
+  background: #9ac7e8;
+}
+
+#zoom-readout {
+  width: 100%;
+  padding-top: 4px;
+  border-top: 1px solid rgb(255 255 255 / 12%);
+  text-align: center;
+  font-size: 9.5px;
+  color: #9ac7e8;
+  letter-spacing: 0.03em;
+}
+
+#ts-leader-svg {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 4;
+  pointer-events: none;
+  overflow: visible;
+}
+
+#ts-leader-svg[hidden] {
+  display: none;
+}
+
+#ts-leader-line {
+  stroke: rgb(255 255 255 / 86%);
+  stroke-width: 1.35;
+  stroke-linecap: round;
+  filter: drop-shadow(0 0 3px rgb(0 0 0 / 95%));
+}
+
+.ts-pin-halo {
+  fill: none;
+  stroke: rgb(0 0 0 / 88%);
+  stroke-width: 3.8;
+}
+
+.ts-pin-ring {
+  fill: rgb(5 8 12 / 40%);
+  stroke: #ffffff;
+  stroke-width: 1.8;
+}
+
+.ts-pin-tick-halo {
+  stroke: rgb(0 0 0 / 85%);
+  stroke-width: 3.2;
+  stroke-linecap: round;
+}
+
+.ts-pin-tick {
+  stroke: #ffffff;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+}
+
+.ts-pin-core {
+  fill: #00f0ff;
+  stroke: #05080c;
+  stroke-width: 1;
+}
+
+#ts-anchor-dot {
+  fill: #ffffff;
+  stroke: rgb(0 0 0 / 70%);
+  stroke-width: 1;
+}
+
+#ts-pin-badge {
+  position: fixed;
+  z-index: 5;
+  transform: translateY(-50%);
+  padding: 4px 8px;
+  border: 1px solid rgb(255 255 255 / 45%);
+  border-radius: 3px;
+  background: rgb(5 8 12 / 86%);
+  color: #f2f5f7;
+  font: inherit;
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 55%);
+}
+
+#ts-pin-badge:hover,
+#ts-pin-badge:focus-visible {
+  border-color: #00f0ff;
+  color: #fff;
+  outline: none;
+}
+
+#ts-pin-badge[hidden] {
+  display: none;
+}
+
+#ts-popup {
+  position: fixed;
+  z-index: 5;
+  width: 356px;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 150px);
+  display: flex;
+  flex-direction: column;
+  border: 1px solid rgb(154 199 232 / 34%);
+  border-radius: 4px;
+  background: rgb(5 8 12 / 90%);
+  color: #e4ecf2;
+  font-size: 11px;
+  backdrop-filter: blur(10px);
+  box-shadow: 0 12px 34px rgb(0 0 0 / 60%);
+  overflow: hidden;
+  user-select: none;
+}
+
+#ts-popup[hidden] {
+  display: none;
+}
+
+#ts-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px 7px 11px;
+  border-bottom: 1px solid rgb(255 255 255 / 12%);
+  background: rgb(255 255 255 / 3%);
+  cursor: grab;
+  touch-action: none;
+}
+
+#ts-header:active {
+  cursor: grabbing;
+}
+
+.ts-head-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+#ts-coords {
+  font-size: 11px;
+  font-weight: 600;
+  color: #f2f5f7;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+#ts-ranges {
+  display: inline-flex;
+  gap: 2px;
+  margin-left: auto;
+}
+
+#ts-ranges button {
+  padding: 2px 6px;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  color: #93a3b0;
+  font: inherit;
+  font-size: 9.5px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+#ts-ranges button:hover {
+  color: #f2f5f7;
+  background: rgb(255 255 255 / 7%);
+}
+
+#ts-ranges button.is-active {
+  border-color: rgb(154 199 232 / 48%);
+  background: rgb(154 199 232 / 16%);
+  color: #e4f3ff;
+}
+
+#ts-collapse,
+#ts-close {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: #b9c5cf;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+#ts-collapse:hover,
+#ts-collapse:focus-visible,
+#ts-close:hover,
+#ts-close:focus-visible {
+  background: rgb(255 255 255 / 10%);
+  color: #fff;
+  outline: none;
+}
+
+#ts-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px 6px;
+  overflow-y: auto;
+}
+
+.ts-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgb(255 255 255 / 9%);
+}
+
+.ts-panel:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.ts-panel-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ts-panel-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  color: #d4dce2;
+  min-width: 0;
+}
+
+.ts-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.ts-tier {
+  padding: 1px 4px;
+  border-radius: 2px;
+  background: rgb(255 255 255 / 9%);
+  color: #a9b8c4;
+  font-size: 8.5px;
+  letter-spacing: 0.05em;
+}
+
+.ts-val {
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ts-canvas-wrap {
+  position: relative;
+  width: 100%;
+  height: 112px;
+}
+
+.ts-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+}
+
+.ts-panel-status {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #9ac7e8;
+  font-size: 10.5px;
+  background: rgb(5 8 12 / 45%);
+  pointer-events: none;
+}
+
+.ts-panel-status[hidden] {
+  display: none;
+}
+
+.ts-stats {
+  font-size: 9.5px;
+  color: #8b9aa6;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ts-empty {
+  padding: 14px 4px;
+  text-align: center;
+  color: #8b9aa6;
+}
+
+#ts-footer {
+  padding: 5px 10px 6px;
+  border-top: 1px solid rgb(255 255 255 / 8%);
+  font-size: 9.5px;
+  color: #7d8d99;
+  display: flex;
+  justify-content: space-between;
+}
+
+#bottom-dock {
   position: fixed;
   left: 50%;
   bottom: max(12px, env(safe-area-inset-bottom));
   transform: translateX(-50%);
-  z-index: 2;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100vw - 24px);
+  pointer-events: none;
+  user-select: none;
+}
+
+#time-bar {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid rgb(255 255 255 / 16%);
+  border-radius: 4px;
+  background: rgb(5 8 12 / 80%);
+  color: #f2f5f7;
+  pointer-events: auto;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 4px 18px rgb(0 0 0 / 35%);
+}
+
+#time-bar button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: #e4ecf2;
+  font: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+#time-bar button:hover:not(:disabled),
+#time-bar button:focus-visible:not(:disabled) {
+  background: rgb(154 199 232 / 14%);
+  border-color: rgb(154 199 232 / 45%);
+  color: #fff;
+  outline: none;
+}
+
+#time-bar button:active:not(:disabled),
+#time-bar button.is-active:not(:disabled) {
+  background: rgb(154 199 232 / 28%);
+  border-color: #9ac7e8;
+  color: #fff;
+}
+
+#time-bar button:disabled {
+  opacity: 0.34;
+  cursor: default;
+}
+
+.time-arrow {
+  min-width: 32px;
+  height: 30px;
+  padding: 0 6px;
+  font-size: 18px;
+  line-height: 1;
+}
+
+#time-trigger {
+  gap: 7px;
+  height: 30px;
+  padding: 0 10px;
+  font-size: 11.5px;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+#time-trigger svg {
+  flex: none;
+  opacity: 0.8;
+}
+
+#time-bar[data-loading="true"] #time-trigger::after {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #9ac7e8;
+  animation: pulse 0.8s ease-in-out infinite alternate;
+}
+
+#time-tier {
+  padding: 1px 5px;
+  border-radius: 2px;
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+#time-tier[data-tier="nrt"] {
+  background: rgb(154 199 232 / 16%);
+  color: #9ac7e8;
+}
+
+#time-tier[data-tier="my"] {
+  background: rgb(240 196 130 / 16%);
+  color: #f0c482;
+}
+
+#time-tier[data-tier="fc"] {
+  background: rgb(110 226 190 / 16%);
+  color: #72e6c2;
+}
+
+#time-latest {
+  height: 30px;
+  margin-left: 2px;
+  padding: 0 8px;
+  border-left: 1px solid rgb(255 255 255 / 12%);
+  font-size: 10.5px;
+  color: #9ac7e8;
+  letter-spacing: 0.03em;
+}
+
+#time-latest[hidden] {
+  display: none;
+}
+
+#time-popover {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(296px, calc(100vw - 24px));
+  max-height: calc(100dvh - 160px);
+  padding: 10px 12px 12px;
+  border: 1px solid rgb(255 255 255 / 18%);
+  border-radius: 4px;
+  background: rgb(6 10 16 / 94%);
+  color: #e4ecf2;
+  font-size: 11px;
+  overflow-y: auto;
+  pointer-events: auto;
+  backdrop-filter: blur(10px);
+  box-shadow: 0 10px 30px rgb(0 0 0 / 55%);
+}
+
+#time-popover[hidden] {
+  display: none;
+}
+
+.cal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.cal-nav {
+  width: 28px;
+  height: 28px;
+  border: 1px solid rgb(255 255 255 / 12%);
+  border-radius: 3px;
+  background: rgb(255 255 255 / 4%);
+  color: #e4ecf2;
+  font: inherit;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.cal-nav:hover:not(:disabled),
+.cal-nav:focus-visible:not(:disabled) {
+  border-color: #9ac7e8;
+  background: rgb(154 199 232 / 14%);
+  outline: none;
+}
+
+.cal-nav:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.cal-selects {
+  display: flex;
+  flex: 1;
+  justify-content: center;
+  gap: 6px;
+}
+
+.cal-selects select {
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid rgb(255 255 255 / 14%);
+  border-radius: 3px;
+  background: #0c131c;
+  color: #f2f5f7;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.cal-selects select:focus-visible {
+  border-color: #9ac7e8;
+  outline: none;
+}
+
+.cal-weekdays,
+#cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px;
+  text-align: center;
+}
+
+.cal-weekdays {
+  margin-bottom: 4px;
+  color: #8b9aa6;
+  font-size: 10px;
+}
+
+.cal-day {
+  height: 28px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: #d4dce2;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.cal-day:hover:not(:disabled),
+.cal-day:focus-visible:not(:disabled) {
+  background: rgb(154 199 232 / 16%);
+  border-color: rgb(154 199 232 / 45%);
+  color: #fff;
+  outline: none;
+}
+
+.cal-day.is-latest {
+  border-color: rgb(154 199 232 / 40%);
+}
+
+.cal-day.is-selected {
+  background: #2f6c9e;
+  border-color: #9ac7e8;
+  color: #fff;
+  font-weight: 600;
+}
+
+.cal-day:disabled {
+  color: #4b5864;
+  opacity: 0.45;
+  cursor: default;
+}
+
+.cal-hour {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid rgb(255 255 255 / 12%);
+}
+
+.cal-hour-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 5px;
+  font-size: 10.5px;
+  color: #b9c5cf;
+}
+
+#cal-hour-value {
+  color: #f2f5f7;
+  font-weight: 600;
+}
+
+#cal-hour-slider {
+  width: 100%;
+  margin: 2px 0;
+  accent-color: #9ac7e8;
+  cursor: pointer;
+  touch-action: pan-x;
+}
+
+.cal-hour-ticks {
+  display: flex;
+  justify-content: space-between;
+  color: #7d8d99;
+  font-size: 9.5px;
+}
+
+.cal-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgb(255 255 255 / 12%);
+  font-size: 9.5px;
+  color: #8b9aa6;
+}
+
+#cal-latest-btn {
+  padding: 4px 8px;
+  border: 1px solid rgb(154 199 232 / 35%);
+  border-radius: 3px;
+  background: rgb(154 199 232 / 12%);
+  color: #cfe6f7;
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+  white-space: nowrap;
+  touch-action: manipulation;
+}
+
+#cal-latest-btn:hover:not(:disabled),
+#cal-latest-btn:focus-visible:not(:disabled) {
+  background: rgb(154 199 232 / 24%);
+  border-color: #9ac7e8;
+  color: #fff;
+  outline: none;
+}
+
+#cal-latest-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+#legends-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.legend-box {
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -131,14 +905,18 @@ a:focus-visible {
   backdrop-filter: blur(6px);
 }
 
-#wind-legend[hidden] {
+.legend-box[hidden] {
   display: none;
 }
 
-.wind-legend-bar {
-  width: 210px;
+.wind-legend-bar,
+.ocean-legend-bar {
+  width: 196px;
   height: 6px;
   border-radius: 3px;
+}
+
+.wind-legend-bar {
   background: linear-gradient(
     90deg,
     rgb(245 249 255) 0%,
@@ -150,7 +928,19 @@ a:focus-visible {
   );
 }
 
-.wind-legend-ticks {
+.ocean-legend-bar {
+  background: linear-gradient(
+    90deg,
+    rgb(36 20 102) 0%,
+    rgb(26 82 214) 10%,
+    rgb(18 179 168) 25%,
+    rgb(77 204 64) 45%,
+    rgb(245 189 26) 70%,
+    rgb(219 31 36) 100%
+  );
+}
+
+.legend-ticks {
   display: flex;
   justify-content: space-between;
   color: #b9c5cf;
@@ -246,9 +1036,45 @@ a:focus-visible {
   to { opacity: 0.25; }
 }
 
-@media (max-width: 720px) {
-  #wind-legend {
+@media (max-width: 760px) {
+  #bottom-dock {
     bottom: calc(46px + env(safe-area-inset-bottom));
+  }
+
+  .time-arrow {
+    min-width: 38px;
+    height: 36px;
+    font-size: 20px;
+  }
+
+  #time-trigger,
+  #time-latest {
+    height: 36px;
+  }
+
+  .cal-day {
+    height: 32px;
+  }
+
+  #zoom-control {
+    left: max(8px, env(safe-area-inset-left));
+    padding: 3px;
+  }
+
+  .zoom-btn {
+    width: 34px;
+    height: 32px;
+    font-size: 18px;
+  }
+
+  #zoom-track {
+    width: 32px;
+    height: 104px;
+  }
+
+  #zoom-thumb {
+    width: 16px;
+    height: 16px;
   }
 }
 
@@ -269,7 +1095,8 @@ a:focus-visible {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  #tile-status[data-state="loading"]::before {
+  #tile-status[data-state="loading"]::before,
+  #time-bar[data-loading="true"] #time-trigger::after {
     animation: none;
   }
 }
@@ -281,40 +1108,161 @@ a:focus-visible {
 
     <header id="info">
       <strong>the.earth.meteo</strong>
-      <span id="info-subtitle">ERA5 10 m wind &amp; mean sea-level pressure · 2020-02-09 12Z (Storm Ciara)</span>
+      <span id="info-subtitle">Loading Copernicus Marine 10 m wind…</span>
     </header>
 
     <output id="tile-status" aria-live="polite">Preparing satellite tiles…</output>
 
-    <aside id="wind-legend" aria-label="10 m wind speed scale">
-      <div class="wind-legend-bar"></div>
-      <div class="wind-legend-ticks">
-        <span>0</span>
-        <span>6</span>
-        <span>12</span>
-        <span>18</span>
-        <span>24+ m/s</span>
+    <aside id="zoom-control" aria-label="Zoom level controls">
+      <button id="zoom-in" class="zoom-btn" type="button" aria-label="Zoom in" title="Zoom in (+)">+</button>
+      <div
+        id="zoom-track"
+        role="slider"
+        tabindex="0"
+        aria-label="Zoom progress"
+        aria-orientation="vertical"
+        aria-valuemin="0"
+        aria-valuemax="100"
+        aria-valuenow="20"
+        title="Drag or click to adjust zoom level"
+      >
+        <div class="zoom-rail"><div id="zoom-fill"></div></div>
+        <div id="zoom-thumb"></div>
       </div>
+      <button id="zoom-out" class="zoom-btn" type="button" aria-label="Zoom out" title="Zoom out (−)">−</button>
+      <span id="zoom-readout" aria-live="off">z4</span>
     </aside>
+
+    <svg id="ts-leader-svg" aria-hidden="true" hidden>
+      <line id="ts-leader-line" x1="0" y1="0" x2="0" y2="0" />
+      <g id="ts-pin-group" transform="translate(0, 0)">
+        <line class="ts-pin-tick-halo" x1="0" y1="-14" x2="0" y2="-10" />
+        <line class="ts-pin-tick-halo" x1="0" y1="10" x2="0" y2="14" />
+        <line class="ts-pin-tick-halo" x1="-14" y1="0" x2="-10" y2="0" />
+        <line class="ts-pin-tick-halo" x1="10" y1="0" x2="14" y2="0" />
+        <circle class="ts-pin-halo" cx="0" cy="0" r="8.5" />
+        <circle class="ts-pin-ring" cx="0" cy="0" r="8.5" />
+        <line class="ts-pin-tick" x1="0" y1="-14" x2="0" y2="-10" />
+        <line class="ts-pin-tick" x1="0" y1="10" x2="0" y2="14" />
+        <line class="ts-pin-tick" x1="-14" y1="0" x2="-10" y2="0" />
+        <line class="ts-pin-tick" x1="10" y1="0" x2="14" y2="0" />
+        <circle class="ts-pin-core" cx="0" cy="0" r="3" />
+      </g>
+      <circle id="ts-anchor-dot" cx="0" cy="0" r="2.6" />
+    </svg>
+
+    <button id="ts-pin-badge" type="button" title="Re-open time series" hidden></button>
+
+    <section id="ts-popup" role="dialog" aria-label="Point time series" hidden>
+      <header id="ts-header">
+        <div class="ts-head-left">
+          <span id="ts-coords">0.00°N, 0.00°E</span>
+        </div>
+        <div id="ts-ranges" role="group" aria-label="Time series window">
+          <button type="button" data-range="full" class="is-active">Full</button>
+          <button type="button" data-range="1y">1Y</button>
+          <button type="button" data-range="30d">30D</button>
+          <button type="button" data-range="7d">±7D</button>
+        </div>
+        <button id="ts-collapse" type="button" aria-label="Minimize chart (keep point on map)" title="Minimize chart (keep point on map)">−</button>
+        <button id="ts-close" type="button" aria-label="Clear point and close" title="Clear point and close">×</button>
+      </header>
+      <div id="ts-body"></div>
+      <footer id="ts-footer">
+        <span>Click chart to jump to timestamp</span>
+        <span>ARCO Zarr</span>
+      </footer>
+    </section>
+
+    <section id="bottom-dock" aria-label="Time navigation and wind speed legend">
+      <div id="time-popover" role="dialog" aria-label="Select UTC date and hour" hidden>
+        <div class="cal-header">
+          <button id="cal-prev-month" class="cal-nav" type="button" aria-label="Previous month">‹</button>
+          <div class="cal-selects">
+            <select id="cal-month" aria-label="Month"></select>
+            <select id="cal-year" aria-label="Year"></select>
+          </div>
+          <button id="cal-next-month" class="cal-nav" type="button" aria-label="Next month">›</button>
+        </div>
+        <div class="cal-weekdays" aria-hidden="true">
+          <span>Mo</span><span>Tu</span><span>We</span><span>Th</span><span>Fr</span><span>Sa</span><span>Su</span>
+        </div>
+        <div id="cal-grid"></div>
+        <div class="cal-hour">
+          <div class="cal-hour-head">
+            <label for="cal-hour-slider">UTC hour</label>
+            <span id="cal-hour-value">00:00Z</span>
+          </div>
+          <input id="cal-hour-slider" type="range" min="0" max="23" step="1" value="0">
+          <div class="cal-hour-ticks" aria-hidden="true">
+            <span>00</span><span>06</span><span>12</span><span>18</span><span>23</span>
+          </div>
+        </div>
+        <div class="cal-footer">
+          <span id="cal-range"></span>
+          <button id="cal-latest-btn" type="button">Latest NRT</button>
+        </div>
+      </div>
+
+      <nav id="time-bar" aria-label="Wind timestamp controls" data-loading="true">
+        <button id="time-prev" class="time-arrow" type="button" aria-label="Previous hour" title="Previous hour (←, Shift+← for −1 day)">‹</button>
+        <button id="time-trigger" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="time-popover" title="Open date and hour picker">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <rect x="1.5" y="3" width="13" height="11.5" rx="1.5" stroke="currentColor" stroke-width="1.3"/>
+            <path d="M1.5 6.5h13M5 1.5v3M11 1.5v3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+          </svg>
+          <span id="time-label">Loading…</span>
+          <span id="time-tier" hidden>NRT</span>
+        </button>
+        <button id="time-next" class="time-arrow" type="button" aria-label="Next hour" title="Next hour (→, Shift+→ for +1 day)">›</button>
+        <button id="time-latest" type="button" title="Jump to latest NRT hour (End)" hidden>Latest</button>
+      </nav>
+
+      <div id="legends-row">
+        <aside id="wind-legend" class="legend-box" aria-label="10 m wind speed scale">
+          <div class="wind-legend-bar"></div>
+          <div class="legend-ticks">
+            <span>0</span>
+            <span>6</span>
+            <span>12</span>
+            <span>18</span>
+            <span>24+ m/s</span>
+          </div>
+        </aside>
+        <aside id="ocean-legend" class="legend-box" aria-label="Active ocean layer scale" hidden>
+          <div class="ocean-legend-bar"></div>
+          <div class="legend-ticks">
+            <span>0</span>
+            <span>1</span>
+            <span>2.5</span>
+            <span>7</span>
+            <span>10+ m</span>
+          </div>
+        </aside>
+      </div>
+    </section>
 
     <button id="about-open" type="button" aria-haspopup="dialog" aria-controls="about">About</button>
 
     <dialog id="about" aria-labelledby="about-title">
       <button id="about-close" type="button" aria-label="Close">×</button>
       <h2 id="about-title">the.earth.meteo</h2>
-      <p>Interactive 3D Earth visualization of global surface meteorology using custom WebGL/GLSL shaders.</p>
+      <p>Interactive 3D Earth visualization of Copernicus Marine global 10 m winds and ocean waves using custom WebGL/GLSL shaders.</p>
       <ul>
-        <li><strong>Wind streamlines</strong>: GPU ping-pong FBO RK2 tangent-plane advection with a 5-band zoom-adaptive particle pyramid locked to the globe surface — seamless field density from global view down to coastal straits without resetting trails.</li>
-        <li><strong>Pressure isobars</strong>: real-time fragment-shader contours from mean sea-level pressure using 9-tap Gaussian smoothing and screen-space <code>fwidth()</code> constant-width anti-aliasing (2.5 / 5 / 10 hPa).</li>
-        <li><strong>Real-time Sun &amp; terminator</strong>: USNO/NOAA astronomical subsolar ephemeris locked to current UTC time for accurate sunrise and sunset positioning.</li>
-        <li><strong>Compact data format</strong>: 1024×512 lossless 8-bit RGBA PNG (<code>R=u10</code>, <code>G=v10</code>, <code>B=msl</code>, <code>A=precip</code>) with JSON quantization metadata in a PNG <code>tEXt</code> chunk (~715 KiB), decoded directly into a non-premultiplied <code>DataTexture</code>.</li>
-        <li><strong>Sample scene</strong>: ECMWF ERA5 global reanalysis for <code>2020-02-09 12:00 UTC</code> (Storm Ciara, 945 hPa core in the North Atlantic).</li>
+        <li><strong>Wind streamlines</strong>: GPU ping-pong FBO RK2 tangent-plane advection with a 5-band zoom-adaptive particle pyramid locked to the globe surface.</li>
+        <li><strong>Interchangeable ocean layers (with Wind always on top)</strong>: switch seamlessly between <strong>Waves</strong> (GPU-advected wave-crest fronts + <code>Hm0</code>), <strong>Temperature (SST, <code>thetao</code>)</strong>, and <strong>Salinity (SSS, <code>so</code>)</strong> directly from Copernicus Marine <code>GLOBAL_ANALYSISFORECAST_PHY_001_024</code> / <code>GLOBAL_MULTIYEAR_PHY_001_030</code> (GLORYS12) and <code>GLOBAL_ANALYSISFORECAST_WAV_001_027</code> / <code>GLOBAL_MULTIYEAR_WAV_001_032</code>.</li>
+        <li><strong>Zoom-gated regional high-resolution nesting</strong>: zooming into European/Arctic basins automatically promotes Copernicus Marine regional models over Global for shaders, wave-crest particles, and Zarr point time series — <strong>Black Sea (2.5 km)</strong>, <strong>NW Shelf (1.5 km)</strong>, <strong>Baltic (2 km)</strong>, <strong>IBI (2.7 km)</strong>, <strong>Mediterranean (4.2 km)</strong>, and <strong>Arctic (3–6 km)</strong> (both ANFC and regional MY reanalyses), plus native 0.125° wind tiles.</li>
+        <li><strong>Point time series</strong>: tap or click anywhere on the ocean to pin a high-contrast target reticle on the globe linked by a slim leader line to a draggable full-dataset ARCO Zarr time-series card (automatically matching active Wind + Waves/SST/SSS and forecast vs hindcast). Minimize with <code>−</code> to keep the pin marked on the map.</li>
+        <li><strong>Time navigation</strong>: use <code>‹</code> / <code>›</code> buttons (tap or press-and-hold) or keyboard <code>←</code> / <code>→</code> to step by 1 hour (<code>Shift+←/→</code> for ±1 day, <code>End</code> for latest NRT), or click the date to open the UTC calendar and hour slider.</li>
+        <li><strong>Zoom slider</strong>: use the left vertical zoom rail (drag thumb, tap <code>+</code>/<code>−</code>, or press <code>+</code>/<code>−</code>) — clamped cleanly above the Earth surface and wind/wave shells at maximum Esri imagery resolution.</li>
+        <li><strong>Synced solar terminator</strong>: USNO/NOAA astronomical subsolar ephemeris locked to the selected UTC date and hour.</li>
       </ul>
       <h3>URL query overrides</h3>
       <ul>
-        <li><code>?source=cmems</code> / <code>?source=era5</code> — start with live Copernicus Marine NRT wind or ERA5 Storm Ciara</li>
+        <li><code>?time=2026-12-24T00:00:00Z</code> — open directly at a specific UTC date/hour (clamped to available CMEMS range)</li>
+        <li><code>?ocean=waves|temperature|salinity|none</code> — initial ocean layer beneath Wind</li>
+        <li><code>?wind=0</code> / <code>?waves=0</code> / <code>?waveHeight=0</code> — initial wind, wave crests, and Hm0 toggles</li>
         <li><code>?lat=40&amp;lon=14&amp;dist=340</code> — initial camera position</li>
-        <li><code>?time=2026-06-21T18:00:00Z</code> — override UTC solar timestamp (defaults to live clock)</li>
         <li><code>?density=0.5</code> — initial wind field density scale (0.2–1.0)</li>
         <li><code>?mobile=1</code> / <code>?mobile=0</code> — force mobile or desktop tier</li>
       </ul>

@@ -10,13 +10,15 @@ class Loop {
     this.updatables = [];
   }
 
-  start(stats, orbitControls, sun, earth, params) {
+  start(stats, orbitControls, sun, earth, params, zoomControl, pointInspector) {
     this.renderer.setAnimationLoop(() => {
       const delta = this.tick();
       if (stats) stats.update();
       orbitControls.update();
+      if (zoomControl) zoomControl.tick();
       earth.updateTextures(params, this.camera);
       earth.updateTiles();
+      earth.updateRegionalFocus(this.camera);
       earth.updateSunDirection(sun.spotLight.position, this.camera);
       sun.update(params, this.camera);
 
@@ -25,7 +27,8 @@ class Loop {
         earth.sphereMesh.updateMatrixWorld();
       }
       earth.updateMeteo(delta, this.camera, sun.spotLight.position);
-      earth.updateClouds(params);
+      earth.updateClouds(params, this.camera);
+      if (pointInspector) pointInspector.updateLeader();
 
       this.renderer.render(this.scene, this.camera);
     });

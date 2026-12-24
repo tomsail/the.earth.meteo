@@ -1,7 +1,7 @@
 import { isMobileDevice } from '../systems/deviceTier.js';
 
 export const WIND_TRAIL_LEN = 16; // exact power of 2 for bit-exact GPU indexing
-export const WIND_DEFAULT_SPEED = 0.42; // global target speed (0.40 - 0.45)
+export const WIND_DEFAULT_SPEED = 0.3;
 
 // Single source of truth for desktop & mobile zoom-adaptive particle pyramid, FBO layout, and ribbon widths
 const WIND_TIERS = {
@@ -51,7 +51,7 @@ export function getWindTierConfig() {
   });
   const maxParticles = offset;
 
-  let defaultDensity = 1.0;
+  let defaultDensity = 0.8;
   const qDensity = new URLSearchParams(window.location.search).get('density');
   if (qDensity !== null) {
     const parsed = Number(qDensity);

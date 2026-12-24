@@ -1,4 +1,9 @@
-import { createCamera, calcPosFromLatLonRad, DISTCAM } from './components/camera.js';
+import {
+  createCamera,
+  calcPosFromLatLonRad,
+  clampCameraDistance,
+  DISTCAM,
+} from './components/camera.js';
 import { createScene } from './components/scene.js';
 import { Earth } from './components/earth.js';
 import { Sun } from './components/sun.js';
@@ -8,9 +13,20 @@ import { Loop } from './systems/Loop.js';
 import { createRenderer } from './systems/renderer.js';
 import { createControls, initGui, initParams } from './systems/controls.js';
 import { isMobileDevice } from './systems/deviceTier.js';
+import { snapToHourMs } from './systems/cmemsRaster.js';
+import { TimeControl } from './systems/timeControl.js';
+import { ZoomControl } from './systems/zoomControl.js';
+import { PointInspector } from './systems/pointInspector.js';
 import Stats from 'three/examples/jsm/libs/stats.module.js';
 
 const camRotation = 0.2;
+
+function parseRequestedTimeMs() {
+  const raw = new URLSearchParams(window.location.search).get('time');
+  if (!raw) return null;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? snapToHourMs(ms) : null;
+}
 
 class World {
   constructor(container, lat, lon, dist) {
@@ -37,13 +53,44 @@ class World {
 
     this.gui = initGui(this.params, this.earth);
     if (!mobile && window.innerWidth > 600) this.gui.open();
+
+    this.timeControl = new TimeControl({
+      onChange: (timeMs, { isRapid } = {}) => {
+        this.sun.setDate(new Date(timeMs));
+        this.earth.setTime(timeMs, { isRapid });
+        if (this.pointInspector) this.pointInspector.onTimelineOrLayerChange();
+      },
+    });
+
+    this.zoomControl = new ZoomControl({
+      camera: this.camera,
+      orbitControls: this.orbitControls,
+      globe: this.earth.sphereMesh,
+      onUserInteract: () => {
+        this.userInteracted = true;
+      },
+    });
+
+    this.pointInspector = new PointInspector({
+      camera: this.camera,
+      domElement: this.renderer.domElement,
+      earth: this.earth,
+      params: this.params,
+      onSeekTime: timeMs => {
+        this.timeControl.setTimeMs(timeMs, { emit: true });
+      },
+    });
+    this.earth.onLayerVisibilityChange = () => {
+      this.pointInspector.onTimelineOrLayerChange();
+    };
   }
 
   setLocation(lat, lon, dist = DISTCAM) {
     if (this.userInteracted) return;
-    const [x, y, z] = calcPosFromLatLonRad(lat, lon, dist);
+    const [x, y, z] = calcPosFromLatLonRad(lat, lon, clampCameraDistance(dist));
     this.camera.position.set(x, y, z);
-    this.orbitControls.update();
+    this.orbitControls.tick();
+    this.zoomControl.sync(true);
   }
 
   init() {
@@ -52,13 +99,31 @@ class World {
 
     this.earth.addToScene(this.scene);
     this.earth.initializeTiles(this.camera);
+    this.earth.initMeteo({
+      requestedMs: parseRequestedTimeMs(),
+      onReady: (caps, activeMs) => {
+        this.sun.setDate(new Date(activeMs));
+        this.timeControl.configure(caps, activeMs);
+      },
+      onLoadingChange: loading => {
+        this.timeControl.setLoading(loading);
+      },
+    });
 
     this.loop = new Loop(this.camera, this.scene, this.renderer);
     this.loop.updatables.push(this.orbitControls);
   }
 
   start() {
-    this.loop.start(this.stats, this.orbitControls, this.sun, this.earth, this.params);
+    this.loop.start(
+      this.stats,
+      this.orbitControls,
+      this.sun,
+      this.earth,
+      this.params,
+      this.zoomControl,
+      this.pointInspector,
+    );
   }
 
   stop() {

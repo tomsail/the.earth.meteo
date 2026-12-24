@@ -85,6 +85,12 @@ class Sun {
     this.syncToDate(this.fixedTime || new Date());
   }
 
+  setDate(date) {
+    if (!date || Number.isNaN(date.getTime())) return;
+    this.fixedTime = date;
+    this.syncToDate(date);
+  }
+
   syncToDate(date) {
     const { lat, lon } = computeSubsolarLatLon(date);
     const [x, y, z] = calcPosFromLatLonRad(lat, lon, 1);

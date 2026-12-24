@@ -4,6 +4,8 @@ import { visibleRegion, wrappedTileX, zoomForCamera } from './coordinates.js';
 import { createHillshadeAtlas, decodeTerrainTile } from './terrain.js';
 import { isMobileDevice } from '../deviceTier.js';
 
+const ESRI_OCEAN_FALLBACK_Z = 13;
+
 function loadImage(url) {
   return new Promise((resolve, reject) => {
     const image = new Image();
@@ -12,6 +14,25 @@ function loadImage(url) {
     image.onerror = () => reject(new Error(`Tile unavailable: ${url}`));
     image.src = url;
   });
+}
+
+// Esri World Imagery returns a flat RGB(204,204,204) "Map data not yet available" tile at z14+ over open ocean
+function isEsriPlaceholderTile(image, scratchCtx) {
+  scratchCtx.drawImage(image, 0, 0, TILE_SIZE, TILE_SIZE);
+  const samplePoints = [
+    [2, 2],
+    [TILE_SIZE - 3, 2],
+    [2, TILE_SIZE - 3],
+    [TILE_SIZE - 3, TILE_SIZE - 3],
+    [TILE_SIZE >> 1, 8],
+  ];
+  for (const [px, py] of samplePoints) {
+    const d = scratchCtx.getImageData(px, py, 1, 1).data;
+    if (Math.abs(d[0] - 204) > 2 || Math.abs(d[1] - 204) > 2 || Math.abs(d[2] - 204) > 2) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export class TileManager {
@@ -31,6 +52,10 @@ export class TileManager {
     this.active = new Map();
     this.lastUpdate = 0;
     this.lastCameraKey = '';
+    const scratchCanvas = document.createElement('canvas');
+    scratchCanvas.width = TILE_SIZE;
+    scratchCanvas.height = TILE_SIZE;
+    this._scratchCtx = scratchCanvas.getContext('2d', { willReadFrequently: true });
 
     const satellite = TILE_SOURCES.satellite;
     loadImage(satellite.url(0, 0, 0))
@@ -82,7 +107,7 @@ export class TileManager {
       this.mobile,
     );
     const region = visibleRegion(this.camera, this.globe, satelliteZoom, viewport, this.maxAtlasTiles, {
-      padding: this.mobile ? 0.45 : 0.35,
+      padding: this.mobile ? 0.5 : 0.45,
       maxTextureSize: this.maxTextureSize,
       tileSize: TILE_SIZE,
     });
@@ -148,7 +173,7 @@ export class TileManager {
         const y = region.y + row;
         jobs.push(
           this.cachedTile(source, region.z, x, y)
-            .then(image => {
+            .then(async image => {
               if (isTerrain) {
                 const decoded = decodeTerrainTile(image, tileSize);
                 for (let tileRow = 0; tileRow < tileSize; tileRow += 1) {
@@ -156,9 +181,38 @@ export class TileManager {
                   const targetStart = (row * tileSize + tileRow) * canvas.width + column * tileSize;
                   elevations.set(decoded.subarray(sourceStart, sourceStart + tileSize), targetStart);
                 }
-              } else {
-                context.drawImage(image, column * tileSize, row * tileSize, tileSize, tileSize);
+                return true;
               }
+
+              if (region.z > ESRI_OCEAN_FALLBACK_Z && isEsriPlaceholderTile(image, this._scratchCtx)) {
+                const shift = region.z - ESRI_OCEAN_FALLBACK_Z;
+                const scale = 1 << shift;
+                const wx = wrappedTileX(x, region.z);
+                const parentX = wx >> shift;
+                const parentY = y >> shift;
+                try {
+                  const parentImg = await this.cachedTile(source, ESRI_OCEAN_FALLBACK_Z, parentX, parentY);
+                  const subSize = tileSize / scale;
+                  const sx = (wx - (parentX << shift)) * subSize;
+                  const sy = (y - (parentY << shift)) * subSize;
+                  context.drawImage(
+                    parentImg,
+                    sx,
+                    sy,
+                    subSize,
+                    subSize,
+                    column * tileSize,
+                    row * tileSize,
+                    tileSize,
+                    tileSize,
+                  );
+                  return true;
+                } catch {
+                  // Fall through to drawing the original tile if parent fetch fails
+                }
+              }
+
+              context.drawImage(image, column * tileSize, row * tileSize, tileSize, tileSize);
               return true;
             })
             .catch(() => false),

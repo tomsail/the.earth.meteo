@@ -1,5 +1,3 @@
-import * as THREE from 'three';
-
 const PNG_SIG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
 async function inflateZlib(bytes) {
@@ -18,7 +16,6 @@ export async function decodePngRgba(arrayBuffer) {
   let pos = 8;
   let width = 0;
   let height = 0;
-  let metadata = null;
   const idatChunks = [];
   let totalIdat = 0;
 
@@ -41,15 +38,6 @@ export async function decodePngRgba(arrayBuffer) {
       const colorType = bytes[dataStart + 9];
       if (bitDepth !== 8 || colorType !== 6) {
         throw new Error(`Expected 8-bit RGBA PNG, got depth=${bitDepth} colorType=${colorType}`);
-      }
-    } else if (type === 'tEXt') {
-      const chunk = bytes.subarray(dataStart, dataEnd);
-      const sep = chunk.indexOf(0);
-      if (sep > 0) {
-        const key = new TextDecoder('ascii').decode(chunk.subarray(0, sep));
-        if (key === 'meteo') {
-          metadata = JSON.parse(new TextDecoder('utf-8').decode(chunk.subarray(sep + 1)));
-        }
       }
     } else if (type === 'IDAT') {
       idatChunks.push(bytes.subarray(dataStart, dataEnd));
@@ -136,26 +124,5 @@ export async function decodePngRgba(arrayBuffer) {
     }
   }
 
-  return { width, height, rgba, metadata };
-}
-
-export async function loadMeteoRaster(url) {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`Failed to load meteo raster ${url}: ${response.status}`);
-  const buffer = await response.arrayBuffer();
-  const { width, height, rgba, metadata } = await decodePngRgba(buffer);
-
-  // Raw DataTexture bypasses browser premultiplied-alpha decoding so A=0 (dry) never zeros R/G/B
-  const texture = new THREE.DataTexture(rgba, width, height, THREE.RGBAFormat, THREE.UnsignedByteType);
-  texture.flipY = true;
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.ClampToEdgeWrapping;
-  texture.minFilter = THREE.LinearFilter;
-  texture.magFilter = THREE.LinearFilter;
-  texture.generateMipmaps = false;
-  texture.encoding = THREE.LinearEncoding;
-  texture.premultiplyAlpha = false;
-  texture.needsUpdate = true;
-
-  return { texture, width, height, rgba, metadata };
+  return { width, height, rgba };
 }

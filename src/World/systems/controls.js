@@ -1,6 +1,16 @@
+import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GUI } from 'three/examples/jsm/libs/dat.gui.module.js';
 import { getWindTierConfig } from '../components/windConfig.js';
+import { WAVE_CREST_COLOR } from '../components/waveConfig.js';
+import {
+  EARTH_RADIUS,
+  MAX_DISTANCE,
+  MIN_ALTITUDE,
+  MIN_DISTANCE,
+} from '../components/camera.js';
+
+const VALID_OCEAN_LAYERS = new Set(['waves', 'temperature', 'salinity', 'none']);
 
 function createControls(camera, canvas, rotation) {
   const controls = new OrbitControls(camera, canvas);
@@ -9,23 +19,35 @@ function createControls(camera, canvas, rotation) {
   controls.autoRotate = false;
   controls.autoRotateSpeed = rotation;
   controls.enablePan = false;
-  controls.minDistance = 255.8;
-  controls.maxDistance = 2200;
+  controls.enableKeys = false;
+  controls.minDistance = MIN_DISTANCE;
+  controls.maxDistance = MAX_DISTANCE;
   controls.zoomSpeed = 0.85;
 
-  const updateRotateSpeed = () => {
+  const updateCameraDynamics = () => {
     const distance = camera.position.distanceTo(controls.target);
-    const zoomRange = controls.maxDistance - controls.minDistance;
-    const normalizedDistance = Math.min(
-      1,
-      Math.max(0, (distance - controls.minDistance) / zoomRange),
-    );
-    controls.rotateSpeed = 0.08 + 0.77 * Math.sqrt(normalizedDistance);
+    const altitude = Math.max(MIN_ALTITUDE, distance - EARTH_RADIUS);
+
+    // Keep camera near-plane strictly below 15% of surface altitude so it never slices the globe
+    const targetNear = THREE.MathUtils.clamp(altitude * 0.15, 0.015, 2.0);
+    if (Math.abs(targetNear - camera.near) / camera.near > 0.02) {
+      camera.near = targetNear;
+      camera.updateProjectionMatrix();
+    }
+
+    // Scale zoom speed by altitude/distance so wheel & pinch glide smoothly instead of jumping into the surface
+    controls.zoomSpeed = THREE.MathUtils.clamp((altitude / distance) * 3.5, 0.0025, 1.0);
+
+    // 1:1 surface-locked dragging up close, lively orbit from deep space
+    const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
+    const surface1to1 = (altitude * tanHalfFov) / (Math.PI * EARTH_RADIUS);
+    const farT = THREE.MathUtils.smoothstep(altitude, 140, 950);
+    controls.rotateSpeed = THREE.MathUtils.clamp(surface1to1 * 1.15 + 0.55 * farT, 0.00012, 0.82);
   };
 
-  updateRotateSpeed();
+  updateCameraDynamics();
   controls.tick = () => {
-    updateRotateSpeed();
+    updateCameraDynamics();
     controls.update();
   };
   return controls;
@@ -33,24 +55,37 @@ function createControls(camera, canvas, rotation) {
 
 function initParams() {
   const windCfg = getWindTierConfig();
-  const qSource = new URLSearchParams(window.location.search).get('source');
-  const meteoSource = qSource === 'cmems' ? 'cmems' : 'era5';
+  const q = new URLSearchParams(window.location.search);
+  const flag = (key, def) => {
+    const v = q.get(key);
+    if (v === '0' || v === 'false') return false;
+    if (v === '1' || v === 'true') return true;
+    return def;
+  };
+  const qOcean = (q.get('ocean') || '').toLowerCase();
+  const oceanLayer = VALID_OCEAN_LAYERS.has(qOcean) ? qOcean : 'waves';
+
   return {
-    meteoSource,
     sunLight: 2,
     earthRotation: 0,
     showClouds: false,
 
-    showWind: true,
+    oceanLayer,
+    oceanOpacity: 0.72,
+
+    showWind: flag('wind', true),
     windSpeed: windCfg.defaultSpeed,
     windOpacity: 0.92,
     windDensity: windCfg.defaultDensity,
     windStyle: 'speed',
 
-    showIsobars: true,
-    isobarInterval: 5,
-    isobarOpacity: 0.55,
-    isobarStyle: 'classic',
+    showWaves: flag('waves', true),
+    showWaveHeight: flag('waveHeight', true),
+    waveColor: WAVE_CREST_COLOR.storm,
+    waveHeightOpacity: 0.55,
+    waveOpacity: 0.90,
+    waveSpeed: 0.25,
+    waveDensity: 0.85,
 
     mapHeight: 2,
     dynamicTiles: true,
@@ -58,52 +93,80 @@ function initParams() {
   };
 }
 
-function syncWindLegend(params) {
-  const el = document.getElementById('wind-legend');
-  if (!el) return;
-  el.hidden = !params.showWind || params.windStyle !== 'speed';
+function syncLegends(params, earth) {
+  if (earth) {
+    earth.syncLayerUi();
+    return;
+  }
+  const windEl = document.getElementById('wind-legend');
+  if (windEl) windEl.hidden = !params.showWind || params.windStyle !== 'speed';
 }
 
 function initGui(params, earth) {
   const gui = new GUI({ width: 270 });
   gui.close();
 
+  let waveFolder = null;
+  let physicsFolder = null;
+  const syncFolderVisibility = layer => {
+    if (waveFolder) waveFolder.domElement.style.display = layer === 'waves' ? '' : 'none';
+    if (physicsFolder) {
+      physicsFolder.domElement.style.display =
+        layer === 'temperature' || layer === 'salinity' ? '' : 'none';
+    }
+  };
+
   gui
-    .add(params, 'meteoSource', {
-      'ERA5 · Storm Ciara': 'era5',
-      'CMEMS · Live NRT': 'cmems',
+    .add(params, 'oceanLayer', {
+      Waves: 'waves',
+      'Temperature (SST)': 'temperature',
+      'Salinity (SSS)': 'salinity',
+      None: 'none',
     })
-    .name('Data source')
-    .onChange(source => {
-      if (earth) earth.setMeteoSource(source);
+    .name('Ocean layer')
+    .onChange(layer => {
+      syncFolderVisibility(layer);
+      if (earth) earth.setOceanLayer(layer);
     });
   gui.add(params, 'earthRotation', 0, 0.0006).name('Rotation speed');
   gui.add(params, 'showClouds').name('Show clouds');
   gui.add(params, 'satelliteMix', 0, 1, 0.01).name('Satellite blend');
 
-  const windFolder = gui.addFolder('Wind');
-  windFolder.add(params, 'showWind').name('Show wind').onChange(() => syncWindLegend(params));
+  const windFolder = gui.addFolder('Wind (top)');
+  windFolder.add(params, 'showWind').name('Show wind').onChange(() => syncLegends(params, earth));
   windFolder
     .add(params, 'windStyle', { Speed: 'speed', White: 'white' })
     .name('Style')
-    .onChange(() => syncWindLegend(params));
+    .onChange(() => syncLegends(params, earth));
   windFolder.add(params, 'windOpacity', 0.1, 1.0, 0.02).name('Opacity');
   windFolder.add(params, 'windSpeed', 0.1, 2.0, 0.02).name('Speed');
   windFolder.add(params, 'windDensity', 0.2, 1.0, 0.05).name('Field density');
   windFolder.open();
 
-  const isobarFolder = gui.addFolder('Pressure isobars');
-  isobarFolder.add(params, 'showIsobars').name('Show isobars');
-  isobarFolder
-    .add(params, 'isobarInterval', { '2.5 hPa': 2.5, '5 hPa': 5, '10 hPa': 10 })
-    .name('Interval');
-  isobarFolder
-    .add(params, 'isobarStyle', { Classic: 'classic', Pressure: 'pressure' })
-    .name('Style');
-  isobarFolder.add(params, 'isobarOpacity', 0.1, 1.0, 0.02).name('Opacity');
-  isobarFolder.open();
+  waveFolder = gui.addFolder('Waves');
+  waveFolder.add(params, 'showWaves').name('Show waves').onChange(() => syncLegends(params, earth));
+  waveFolder
+    .addColor(params, 'waveColor')
+    .name('Crest color')
+    .onChange(hex => {
+      if (earth && earth.waveField) earth.waveField.setCrestColor(hex);
+    });
+  waveFolder
+    .add(params, 'showWaveHeight')
+    .name('Show wave height')
+    .onChange(() => syncLegends(params, earth));
+  waveFolder.add(params, 'waveHeightOpacity', 0.15, 0.9, 0.02).name('Height opacity');
+  waveFolder.add(params, 'waveOpacity', 0.15, 1.0, 0.02).name('Crest opacity');
+  waveFolder.add(params, 'waveSpeed', 0.2, 2.0, 0.05).name('Speed');
+  waveFolder.add(params, 'waveDensity', 0.2, 1.0, 0.05).name('Density');
+  waveFolder.open();
 
-  syncWindLegend(params);
+  physicsFolder = gui.addFolder('Ocean (SST / SSS)');
+  physicsFolder.add(params, 'oceanOpacity', 0.15, 0.95, 0.02).name('Layer opacity');
+  physicsFolder.open();
+
+  syncFolderVisibility(params.oceanLayer);
+  syncLegends(params, earth);
   return gui;
 }
 
