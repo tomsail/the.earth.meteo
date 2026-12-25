@@ -134,7 +134,40 @@ async function decodeChunkBytes(arrayBuffer, compressor) {
   throw new Error(`Unsupported Zarr compressor: ${compressor.id}`);
 }
 
-function parseCfTimeUnits(unitsStr) {
+function parseCfEpochMs(refStr) {
+  const s = refStr.trim();
+  // Parse CF-1.x ISO-like date/time explicitly via Date.UTC so Safari/WebKit never rejects
+  // date-only epochs ("1950-01-01"), unpadded fields, "UTC", or >3-digit fractional seconds.
+  const m = s.match(
+    /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s]+(\d{1,2}):(\d{1,2})(?::(\d{1,2})(?:\.(\d+))?)?)?(?:\s*(?:Z|UTC|([+-])(\d{1,2})(?::?(\d{2}))?))?$/i,
+  );
+  if (m) {
+    const year = Number(m[1]);
+    const month = Number(m[2]);
+    const day = Number(m[3]);
+    const hour = m[4] ? Number(m[4]) : 0;
+    const min = m[5] ? Number(m[5]) : 0;
+    const sec = m[6] ? Number(m[6]) : 0;
+    const ms = m[7] ? Math.round(Number(`0.${m[7]}`) * 1000) : 0;
+    if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || min > 59 || sec > 60) {
+      return NaN;
+    }
+    let offsetMs = 0;
+    if (m[8]) {
+      const sign = m[8] === '-' ? -1 : 1;
+      const tzH = Number(m[9]);
+      const tzM = m[10] ? Number(m[10]) : 0;
+      if (tzH > 23 || tzM > 59) return NaN;
+      offsetMs = sign * (tzH * 60 + tzM) * 60000;
+    }
+    const d = new Date(Date.UTC(year, month - 1, day, hour, min, sec, ms));
+    if (year < 100) d.setUTCFullYear(year);
+    return d.getTime() - offsetMs;
+  }
+  return Date.parse(s);
+}
+
+export function parseCfTimeUnits(unitsStr) {
   const m = String(unitsStr || '').match(
     /^(milliseconds?|seconds?|minutes?|hours?|days?)\s+since\s+(.+)$/i,
   );
@@ -146,9 +179,7 @@ function parseCfTimeUnits(unitsStr) {
     : unit.startsWith('min') ? 60000
     : unit.startsWith('hour') ? 3600000
     : 86400000;
-  let ref = m[2].trim().replace(' ', 'T');
-  if (!/[zZ]|[+-]\d\d:?\d\d$/.test(ref)) ref += 'Z';
-  const epochMs = Date.parse(ref);
+  const epochMs = parseCfEpochMs(m[2]);
   if (!Number.isFinite(epochMs)) throw new Error(`Invalid CF time epoch: ${unitsStr}`);
   return { epochMs, mult };
 }
