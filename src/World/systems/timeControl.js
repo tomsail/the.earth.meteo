@@ -1,4 +1,4 @@
-import { HOUR_MS, clampTimeMs, resolveDatasetForTime } from './cmemsRaster.js';
+import { HOUR_MS, clampTimeMs, resolveDatasetForTime, snapToHourMs } from './cmemsRaster.js';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -158,13 +158,19 @@ export class TimeControl {
     }
   }
 
+  _getNowMs() {
+    if (!this.caps) return snapToHourMs(Date.now());
+    return clampTimeMs(snapToHourMs(Date.now()), this.caps);
+  }
+
   _renderBar() {
     if (!this.caps || this.currentMs == null) return;
     const isForecast = Number.isFinite(this.caps.windMaxMs) && this.currentMs > this.caps.windMaxMs;
     const dataset = resolveDatasetForTime(this.currentMs, this.caps);
     const tierId = isForecast ? 'fc' : dataset.id;
     const tierLabel = isForecast ? 'FC' : dataset.id === 'nrt' ? 'NRT' : 'MY';
-    const isLatest = this.currentMs === this.caps.latestMs;
+    const nowMs = this._getNowMs();
+    const isNow = this.currentMs === nowMs;
 
     if (this.labelEl) this.labelEl.textContent = formatUtcDateTime(this.currentMs);
     if (this.tierEl) {
@@ -174,12 +180,13 @@ export class TimeControl {
     }
     if (this.prevBtn) this.prevBtn.disabled = this.currentMs <= this.caps.minMs;
     if (this.nextBtn) this.nextBtn.disabled = this.currentMs >= this.caps.maxMs;
+    // Keep Now button always mounted so #time-bar never shifts horizontally
     if (this.latestBtn) {
-      this.latestBtn.hidden = isLatest;
-      this.latestBtn.disabled = isLatest;
+      this.latestBtn.hidden = false;
+      this.latestBtn.disabled = isNow;
     }
     if (this.calLatestBtn) {
-      this.calLatestBtn.disabled = isLatest;
+      this.calLatestBtn.disabled = isNow;
     }
   }
 
@@ -188,7 +195,7 @@ export class TimeControl {
 
     const minDay = utcDayStartMs(this.caps.minMs);
     const maxDay = utcDayStartMs(this.caps.maxMs);
-    const latestDay = utcDayStartMs(this.caps.latestMs);
+    const latestDay = utcDayStartMs(this._getNowMs());
     const selectedDay = utcDayStartMs(this.currentMs);
     const minD = new Date(this.caps.minMs);
     const maxD = new Date(this.caps.maxMs);
@@ -348,12 +355,12 @@ export class TimeControl {
       });
     }
 
-    const jumpLatest = () => {
+    const jumpNow = () => {
       if (!this.caps) return;
-      this.setTimeMs(this.caps.latestMs, { emit: true });
+      this.setTimeMs(this._getNowMs(), { emit: true });
     };
-    if (this.latestBtn) this.latestBtn.addEventListener('click', jumpLatest);
-    if (this.calLatestBtn) this.calLatestBtn.addEventListener('click', jumpLatest);
+    if (this.latestBtn) this.latestBtn.addEventListener('click', jumpNow);
+    if (this.calLatestBtn) this.calLatestBtn.addEventListener('click', jumpNow);
 
     if (this.calPrevBtn) {
       this.calPrevBtn.addEventListener('click', () => this._shiftViewMonth(-1));
@@ -433,7 +440,7 @@ export class TimeControl {
         this.stepHours(e.shiftKey ? 24 : 1, { isRapid: e.repeat });
       } else if (e.key === 'End') {
         e.preventDefault();
-        this.setTimeMs(this.caps.latestMs, { emit: true });
+        this.setTimeMs(this._getNowMs(), { emit: true });
       }
     });
   }

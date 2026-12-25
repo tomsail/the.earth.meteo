@@ -14,8 +14,10 @@ function createRenderer() {
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.shadowMap.enabled = false;
   renderer.outputEncoding = THREE.sRGBEncoding;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.06;
   renderer.autoClear = true;
-  renderer.setClearColor(0x05080c, 1);
+  renderer.setClearColor(0x020408, 1);
   renderer.physicallyCorrectLights = true;
 
   return renderer;

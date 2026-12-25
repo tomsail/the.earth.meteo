@@ -17,6 +17,7 @@ import { snapToHourMs } from './systems/cmemsRaster.js';
 import { TimeControl } from './systems/timeControl.js';
 import { ZoomControl } from './systems/zoomControl.js';
 import { PointInspector } from './systems/pointInspector.js';
+import { GodRaysPass } from './systems/godRaysPass.js';
 import Stats from 'three/examples/jsm/libs/stats.module.js';
 
 const camRotation = 0.2;
@@ -42,7 +43,11 @@ class World {
 
     const mobile = isMobileDevice();
     this.stats = !mobile && window.innerWidth > 600 ? new Stats() : null;
-    if (this.stats) container.appendChild(this.stats.dom);
+    if (this.stats) {
+      this.stats.dom.style.top = '46px';
+      this.stats.dom.style.left = '12px';
+      container.appendChild(this.stats.dom);
+    }
 
     this.orbitControls = createControls(this.camera, this.renderer.domElement, camRotation);
     this.orbitControls.addEventListener('start', () => {
@@ -50,6 +55,10 @@ class World {
     });
 
     this.resizer = new Resizer(container, this.camera, this.renderer);
+    this.godRaysPass = new GodRaysPass(this.renderer);
+    this.resizer.onResize = () => {
+      this.godRaysPass.resize(window.innerWidth, window.innerHeight);
+    };
 
     this.gui = initGui(this.params, this.earth);
     if (!mobile && window.innerWidth > 600) this.gui.open();
@@ -105,6 +114,9 @@ class World {
         this.sun.setDate(new Date(activeMs));
         this.timeControl.configure(caps, activeMs);
       },
+      onCapsUpdate: (caps, activeMs) => {
+        this.timeControl.configure(caps, activeMs);
+      },
       onLoadingChange: loading => {
         this.timeControl.setLoading(loading);
       },
@@ -123,6 +135,7 @@ class World {
       this.params,
       this.zoomControl,
       this.pointInspector,
+      this.godRaysPass,
     );
   }
 

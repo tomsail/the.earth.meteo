@@ -200,6 +200,9 @@ export class OceanScalarField {
       transparent: true,
       depthTest: true,
       depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -2,
       blending: THREE.NormalBlending,
     });
 

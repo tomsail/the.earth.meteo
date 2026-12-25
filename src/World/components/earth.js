@@ -6,9 +6,17 @@ import {
   clampTimeMs,
   fetchCmemsCapabilities,
   formatWmtsTime,
+  HOUR_MS,
   loadCmemsWindRaster,
   resolveDatasetForTime,
+  snapToHourMs,
 } from '../systems/cmemsRaster.js';
+import {
+  fetchWeatherNext3Capabilities,
+  loadWeatherNext3PrecipCloudRaster,
+  loadWeatherNext3WindRaster,
+  resolveWeatherNext3Slot,
+} from '../systems/weatherNext3.js';
 import {
   fetchCmemsWaveCapabilities,
   loadCmemsWaveRaster,
@@ -39,8 +47,9 @@ import {
   getPaletteForOcean,
   renderOceanLegendBar,
 } from './oceanScalarField.js';
+import { Atmosphere } from './atmosphere.js';
+import { CloudLayer, renderPrecipLegendBar } from './clouds.js';
 import {
-  CLOUDS_SHELL_RADIUS,
   EARTH_RADIUS,
   WAVE_CREST_RADIUS,
   WAVE_HEIGHT_RADIUS,
@@ -49,6 +58,7 @@ import {
 
 const MAX_RASTER_CACHE = 24;
 const MAX_REGIONAL_CACHE = 16;
+const MAX_WN3_CACHE = 8;
 const textureLoader = new THREE.TextureLoader();
 
 function formatUtcStamp(ms) {
@@ -90,11 +100,16 @@ class Earth {
     this.renderer = renderer;
     this.mobile = isMobileDevice();
     this.cloudsLoaded = false;
-    this.sphereCloudsMesh = null;
+    this.cloudLayer = null;
+    this.staticCloudTexture = null;
+    this.precipCloudRaster = null;
+    this._invEarthQuat = new THREE.Quaternion();
+    this._sunDirNorm = new THREE.Vector3(1, 0, 0);
 
     this.caps = null;
     this.windCaps = null;
     this.waveCaps = null;
+    this.wn3Caps = null;
     this.physicsCaps = { temperature: null, salinity: null };
     this.activeTimeMs = null;
 
@@ -113,90 +128,52 @@ class Earth {
     this.regWindRaster = null;
 
     this.windCache = new Map();
+    this.wn3WindCache = new Map();
+    this.wn3PrecipCache = new Map();
     this.waveCache = new Map();
     this.physicsCache = new Map();
     this.regOceanCache = new Map();
     this.regWindCache = new Map();
 
     this._windSeq = 0;
+    this._precipCloudSeq = 0;
     this._waveSeq = 0;
     this._physicsSeq = 0;
     this._regOceanSeq = 0;
     this._regWindSeq = 0;
 
     this._windAbort = null;
+    this._precipCloudAbort = null;
     this._waveAbort = null;
     this._physicsAbort = null;
     this._regOceanAbort = null;
     this._regWindAbort = null;
 
     this._windTimer = null;
+    this._precipCloudTimer = null;
     this._waveTimer = null;
     this._physicsTimer = null;
     this._regTimer = null;
 
     this._windLoading = false;
+    this._precipCloudLoading = false;
     this._waveLoading = false;
     this._physicsLoading = false;
     this._regLoading = false;
     this._windOutOfRange = false;
+    this._windIsForecast = false;
+    this._windWn3Meta = null;
+    this._precipCloudMeta = null;
+    this._waveOutOfRange = false;
     this._activeWaveKey = null;
+    this._activePrecipCloudKey = null;
     this._activePhysicsKey = null;
     this._activeRegOceanKey = null;
     this._activeRegWindKey = null;
     this._onLoadingChange = null;
+    this._onCapsUpdate = null;
     this.onLayerVisibilityChange = null;
 
-    const atmoShader = {
-      side: THREE.BackSide,
-      blending: THREE.AdditiveBlending,
-      transparent: true,
-      depthWrite: false,
-      lights: true,
-      uniforms: THREE.UniformsUtils.merge([
-        THREE.UniformsLib.common,
-        THREE.UniformsLib.lights,
-      ]),
-      vertexShader: [
-        'varying vec3 vViewPosition;',
-        'varying vec3 vNormal;',
-        'void main() {',
-        THREE.ShaderChunk.beginnormal_vertex,
-        THREE.ShaderChunk.defaultnormal_vertex,
-        '  vNormal = normalize( transformedNormal );',
-        '  vec4 mvPosition = modelViewMatrix * vec4( position, 1.0 );',
-        '  vViewPosition = -mvPosition.xyz;',
-        '  gl_Position = projectionMatrix * mvPosition;',
-        '}',
-      ].join('\n'),
-      fragmentShader: [
-        THREE.ShaderChunk.common,
-        THREE.ShaderChunk.bsdfs,
-        THREE.ShaderChunk.lights_pars_begin,
-        THREE.ShaderChunk.lights_phong_pars_fragment,
-        'void main() {',
-        '  vec3 normal = normalize( -vNormal );',
-        '  vec3 viewPosition = normalize( vViewPosition );',
-        '  vec3 dirDiffuse = vec3( 0.0 );',
-        '  #if NUM_DIR_LIGHTS > 0',
-        '  for( int i = 0; i < NUM_DIR_LIGHTS; i ++ ) {',
-        '    vec4 lDirection = viewMatrix * vec4( directionalLights[i].direction, 0.0 );',
-        '    vec3 dirVector = normalize( lDirection.xyz );',
-        '    float dotProduct = dot( viewPosition, dirVector );',
-        '    dotProduct = 1.0 * max( dotProduct, 0.0 ) + (1.0 - max( -dot( normal, dirVector ), 0.0 ));',
-        '    dotProduct *= dotProduct;',
-        '    dirDiffuse += max( 0.5 * dotProduct, 0.0 ) * directionalLights[i].color;',
-        '  }',
-        '  #endif',
-        '  float viewDot = abs(dot( normal, viewPosition ));',
-        '  viewDot = clamp( pow( viewDot + 0.6, 10.0 ), 0.0, 1.0 );',
-        '  vec3 color = vec3( 0.05, 0.09, 0.13 ) * dirDiffuse;',
-        '  gl_FragColor = vec4( color, viewDot );',
-        '}',
-      ].join('\n'),
-    };
-
-    const earthAtmoMat = new THREE.ShaderMaterial(atmoShader);
     const globeMaterial = createGlobeMaterial(params);
     this.tileUniforms = globeMaterial.uniforms;
 
@@ -208,7 +185,8 @@ class Earth {
     this.loadSpec();
     this.loadTerrain();
 
-    this.earthDay = textureLoader.load('./textures/planets/earth_day_2048.jpg');
+    const texRes = this.mobile ? '2048' : '4096';
+    this.earthDay = textureLoader.load(`./textures/planets/earth_day_${texRes}.jpg`);
     this.earthDay.encoding = THREE.sRGBEncoding;
     if (this.mobile) {
       this.earthDay.generateMipmaps = false;
@@ -217,11 +195,9 @@ class Earth {
     this.sphereMesh.material.map = this.earthDay;
     this.tileUniforms.uDayMap.value = this.earthDay;
 
-    const atmoGeo = new THREE.SphereBufferGeometry(EARTH_RADIUS * 1.03, 48, 32);
-    this.sphereAtmoMesh = new THREE.Mesh(atmoGeo, earthAtmoMat);
-    this.sphereAtmoMesh.renderOrder = 5;
+    this.atmosphere = new Atmosphere(params);
 
-    // Layer order: Earth(0) < OceanScalar/WaveHeight(1) < WaveCrests(2) < Wind(3, always on top) < Clouds(4) < Atmo(5)
+    // Layer order: Earth(0) < OceanScalar/WaveHeight(1) < WaveCrests(2) < Wind(3) < Clouds(4) < InnerAtmo(5) < OuterAtmo(6)
     this.oceanScalarField = new OceanScalarField({
       radius: WAVE_HEIGHT_RADIUS,
       params: this.params,
@@ -247,9 +223,39 @@ class Earth {
   _emitLoading() {
     if (this._onLoadingChange) {
       this._onLoadingChange(
-        this._windLoading || this._waveLoading || this._physicsLoading || this._regLoading,
+        this._windLoading ||
+          this._precipCloudLoading ||
+          this._waveLoading ||
+          this._physicsLoading ||
+          this._regLoading,
       );
     }
+  }
+
+  _isForecastTime(timeMs) {
+    return Boolean(this.windCaps && Number.isFinite(timeMs) && timeMs > this.windCaps.maxMs);
+  }
+
+  _wantsPrecipClouds(timeMs) {
+    if (!this.params.showClouds || this.params.cloudMode === 'static') return false;
+    if (!this.wn3Caps || !Number.isFinite(timeMs)) return false;
+    if (!resolveWeatherNext3Slot(timeMs, this.wn3Caps)) return false;
+    if (this.params.cloudMode === 'precip') return true;
+    return this._isForecastTime(timeMs);
+  }
+
+  refreshCloudsMode() {
+    if (this.activeTimeMs != null) {
+      this._loadPrecipCloudsForTime(this.activeTimeMs);
+    }
+    this.syncLayerUi();
+  }
+
+  refreshWindVisibility() {
+    if (this.params.showWind && this.activeTimeMs != null && this._isForecastTime(this.activeTimeMs)) {
+      this._loadWindForTime(this.activeTimeMs);
+    }
+    this.syncLayerUi();
   }
 
   syncLayerUi() {
@@ -262,7 +268,7 @@ class Earth {
     const oceanLegend = document.getElementById('ocean-legend');
     if (oceanLegend) {
       const layer = this.params.oceanLayer;
-      if (layer === 'waves' && this.params.showWaveHeight) {
+      if (layer === 'waves' && this.params.showWaveHeight && !this._waveOutOfRange) {
         syncWaveLegendDom();
         oceanLegend.hidden = false;
       } else if (layer === 'temperature' || layer === 'salinity') {
@@ -271,6 +277,9 @@ class Earth {
             ? this.activeRegion
             : null;
         renderOceanLegendBar(getPaletteForOcean(layer, regForPal));
+        oceanLegend.hidden = false;
+      } else if (this.params.showClouds && this._precipCloudMeta) {
+        renderPrecipLegendBar();
         oceanLegend.hidden = false;
       } else {
         oceanLegend.hidden = true;
@@ -284,41 +293,67 @@ class Earth {
   _updateSubtitle() {
     if (this.activeTimeMs == null) return;
     const stamp = formatUtcStamp(this.activeTimeMs);
-    if (this._windLoading || this._waveLoading || this._physicsLoading) {
-      setSubtitle(`Loading Copernicus Marine fields · ${stamp}…`);
+    if (this._windLoading || this._precipCloudLoading || this._waveLoading || this._physicsLoading) {
+      const loadingSrc =
+        this._windIsForecast || this._precipCloudLoading
+          ? 'WeatherNext 3 forecast'
+          : 'Copernicus Marine';
+      setSubtitle(`Loading ${loadingSrc} fields · ${stamp}…`);
       return;
     }
 
-    const parts = [];
-    if (this.params.showWind && !this._windOutOfRange && this.windCaps) {
-      const wDs = resolveDatasetForTime(this.activeTimeMs, this.windCaps);
-      parts.push(`Wind ${wDs.id.toUpperCase()}`);
+    const wn3Parts = [];
+    const cmemsParts = [];
+    let leadSuffix = '';
+
+    if (this.params.showWind && !this._windOutOfRange) {
+      if (this._windIsForecast && this._windWn3Meta) {
+        wn3Parts.push('Wind');
+        leadSuffix = ` (+${this._windWn3Meta.leadHours}h)`;
+      } else if (this.windCaps) {
+        const wDs = resolveDatasetForTime(this.activeTimeMs, this.windCaps);
+        cmemsParts.push(`Wind ${wDs.id.toUpperCase()}`);
+      }
+    }
+
+    if (this.params.showClouds && this._precipCloudMeta) {
+      wn3Parts.push('Precip Clouds');
+      if (!leadSuffix) leadSuffix = ` (+${this._precipCloudMeta.leadHours}h)`;
     }
 
     const layer = this.params.oceanLayer;
     const regMeta = this.activeRegionalMeta;
-    if (layer === 'waves' && (this.params.showWaves || this.params.showWaveHeight) && this.waveCaps) {
+    if (
+      layer === 'waves' &&
+      !this._waveOutOfRange &&
+      (this.params.showWaves || this.params.showWaveHeight) &&
+      this.waveCaps
+    ) {
       if (regMeta && regMeta.layerKind === 'waves') {
-        parts.push(`${regMeta.regionShort} Waves ${regMeta.tier} (${regMeta.resolution})`);
+        cmemsParts.push(`${regMeta.regionShort} Waves ${regMeta.tier} (${regMeta.resolution})`);
       } else {
         const waveMs = snapWaveTimeMs(this.activeTimeMs, this.waveCaps);
         const wavDs = resolveWaveDatasetForTime(waveMs, this.waveCaps);
-        parts.push(this._windOutOfRange ? 'Wave Forecast' : `Waves ${wavDs.id.toUpperCase()}`);
+        cmemsParts.push(this._isForecastTime(this.activeTimeMs) ? 'Waves FC' : `Waves ${wavDs.id.toUpperCase()}`);
       }
     } else if (layer === 'temperature' || layer === 'salinity') {
       const name = layer === 'temperature' ? 'SST' : 'SSS';
       if (regMeta && regMeta.layerKind === layer) {
-        parts.push(`${regMeta.regionShort} ${name} ${regMeta.tier} (${regMeta.resolution})`);
+        cmemsParts.push(`${regMeta.regionShort} ${name} ${regMeta.tier} (${regMeta.resolution})`);
       } else {
         const pCaps = this.physicsCaps[layer];
         const dayMs = snapPhysicsDayMs(this.activeTimeMs, pCaps);
         const pDs = resolvePhysicsDatasetForTime(layer, dayMs, pCaps);
-        parts.push(`${name} ${pDs.id.toUpperCase()}`);
+        cmemsParts.push(`${name} ${pDs.id.toUpperCase()}`);
       }
     }
 
-    const label = parts.length ? `CMEMS ${parts.join(' + ')}` : 'Copernicus Marine';
-    setSubtitle(`${label} · ${stamp}`);
+    const segments = [];
+    if (wn3Parts.length) segments.push(`WeatherNext 3 0.1° ${wn3Parts.join(' + ')}`);
+    if (cmemsParts.length) segments.push(`CMEMS ${cmemsParts.join(' + ')}`);
+
+    const label = segments.length ? segments.join(' · ') : 'Copernicus Marine';
+    setSubtitle(`${label} · ${stamp}${leadSuffix}`);
   }
 
   updateRegionalFocus(camera, now = performance.now()) {
@@ -524,7 +559,7 @@ class Earth {
   }
 
   async _loadRegionalWind(region, timeMs) {
-    if (!this.windCaps || this._windOutOfRange) {
+    if (!this.windCaps || this._windOutOfRange || this._windIsForecast) {
       this.windParticles.clearRegionalRaster();
       return;
     }
@@ -605,8 +640,14 @@ class Earth {
     await Promise.all(jobs);
   }
 
-  async initMeteo({ requestedMs = null, onReady = null, onLoadingChange = null } = {}) {
+  async initMeteo({
+    requestedMs = null,
+    onReady = null,
+    onCapsUpdate = null,
+    onLoadingChange = null,
+  } = {}) {
     this._onLoadingChange = onLoadingChange;
+    this._onCapsUpdate = onCapsUpdate;
     this._windLoading = true;
     this._waveLoading = this.params.oceanLayer === 'waves';
     this._physicsLoading =
@@ -614,47 +655,72 @@ class Earth {
     this._emitLoading();
     setSubtitle('Loading Copernicus Marine ocean & wind fields…');
 
+    // Start WeatherNext 3 Icechunk metadata resolution in parallel
+    const wn3Promise = fetchWeatherNext3Capabilities().catch(err => {
+      console.warn('WeatherNext 3 capabilities unavailable:', err?.message || err);
+      return null;
+    });
+
     try {
-      const [windCapsRes, waveCapsRes] = await Promise.allSettled([
+      const [windCapsRes, waveCapsRes, wn3CapsRes] = await Promise.allSettled([
         fetchCmemsCapabilities(),
         fetchCmemsWaveCapabilities(),
+        wn3Promise,
       ]);
 
       this.windCaps = windCapsRes.status === 'fulfilled' ? windCapsRes.value : null;
       this.waveCaps = waveCapsRes.status === 'fulfilled' ? waveCapsRes.value : null;
+      this.wn3Caps = wn3CapsRes.status === 'fulfilled' ? wn3CapsRes.value : null;
 
-      if (!this.windCaps && !this.waveCaps) {
-        throw new Error('Both wind and wave WMTS capabilities failed');
+      if (!this.windCaps && !this.waveCaps && !this.wn3Caps) {
+        throw new Error('Wind, wave, and WeatherNext 3 capabilities all failed');
       }
 
-      const minMs = this.windCaps ? this.windCaps.minMs : this.waveCaps.minMs;
+      const minMs = this.windCaps
+        ? this.windCaps.minMs
+        : this.waveCaps
+          ? this.waveCaps.minMs
+          : this.wn3Caps.minMs;
       const windMaxMs = this.windCaps ? this.windCaps.maxMs : -Infinity;
       const waveMaxMs = this.waveCaps ? this.waveCaps.maxMs : -Infinity;
-      const maxMs = Math.max(windMaxMs, waveMaxMs);
-      const latestMs = this.windCaps ? this.windCaps.latestMs : this.waveCaps.latestMs;
+      const wn3MaxMs = this.wn3Caps ? this.wn3Caps.maxMs : -Infinity;
+      const maxMs = Math.max(windMaxMs, waveMaxMs, wn3MaxMs);
+
+      const bounds = { minMs, maxMs };
+      const nowMs = clampTimeMs(snapToHourMs(Date.now()), bounds);
+      const latestMs = this.windCaps
+        ? this.windCaps.latestMs
+        : this.waveCaps
+          ? this.waveCaps.latestMs
+          : nowMs;
 
       this.caps = {
         minMs,
         maxMs,
+        nowMs,
         latestMs,
         windMaxMs,
+        wn3MaxMs,
         nrtStartMs: this.windCaps ? this.windCaps.nrtStartMs : Infinity,
         waveAnfcStartMs: this.waveCaps ? this.waveCaps.anfcStartMs : Infinity,
         nrt: this.windCaps?.nrt || null,
         my: this.windCaps?.my || null,
       };
 
-      const targetMs = requestedMs != null ? clampTimeMs(requestedMs, this.caps) : latestMs;
+      // Default initial step to the user's current system UTC hour (no geolocation permission needed)
+      const targetMs = requestedMs != null ? clampTimeMs(requestedMs, this.caps) : nowMs;
       if (onReady) onReady(this.caps, targetMs);
       this.syncLayerUi();
+
       await this.setTime(targetMs);
     } catch (error) {
-      console.error('Earth: failed to initialize Copernicus Marine layers', error);
+      console.error('Earth: failed to initialize meteorology layers', error);
       this._windLoading = false;
+      this._precipCloudLoading = false;
       this._waveLoading = false;
       this._physicsLoading = false;
       this._emitLoading();
-      setSubtitle('Failed to load Copernicus Marine layers');
+      setSubtitle('Failed to load meteorology layers');
     }
   }
 
@@ -663,7 +729,10 @@ class Earth {
     const targetMs = clampTimeMs(timeMs, this.caps);
     this.activeTimeMs = targetMs;
 
-    const jobs = [this._loadWindForTime(targetMs, { isRapid })];
+    const jobs = [
+      this._loadWindForTime(targetMs, { isRapid }),
+      this._loadPrecipCloudsForTime(targetMs, { isRapid }),
+    ];
     const layer = this.params.oceanLayer;
     if (layer === 'waves') {
       jobs.push(this._loadWaveForTime(targetMs, { isRapid }));
@@ -679,14 +748,6 @@ class Earth {
   }
 
   async _loadWindForTime(targetMs, { isRapid = false } = {}) {
-    if (!this.windCaps) {
-      this._windLoading = false;
-      this._windOutOfRange = true;
-      this.windParticles.setAvailable(false);
-      this._emitLoading();
-      return;
-    }
-
     const seq = ++this._windSeq;
     const wasInFlight = Boolean(this._windAbort || this._windTimer);
     if (this._windTimer) {
@@ -698,7 +759,89 @@ class Earth {
       this._windAbort = null;
     }
 
-    if (targetMs > this.windCaps.maxMs || targetMs < this.windCaps.minMs) {
+    const useWn3Forecast =
+      (!this.windCaps || targetMs > this.windCaps.maxMs) &&
+      Boolean(this.wn3Caps && resolveWeatherNext3Slot(targetMs, this.wn3Caps));
+
+    if (useWn3Forecast) {
+      if (!this.params.showWind) {
+        this._windOutOfRange = false;
+        this._windIsForecast = true;
+        this._windLoading = false;
+        this._emitLoading();
+        this.syncLayerUi();
+        return;
+      }
+      const slot = resolveWeatherNext3Slot(targetMs, this.wn3Caps);
+      const key = `wn3:${slot.initIdx}:${slot.leadIdx}`;
+      this._windOutOfRange = false;
+      this._windIsForecast = true;
+      this.windParticles.setAvailable(true);
+      this.windParticles.clearRegionalRaster();
+
+      const cached = lruGet(this.wn3WindCache, key);
+      if (cached) {
+        this.windRaster = cached;
+        this._windWn3Meta = cached.metadata;
+        this.windParticles.setRaster(cached);
+        this._windLoading = false;
+        this._emitLoading();
+        this.syncLayerUi();
+        return;
+      }
+
+      this._windLoading = true;
+      this._emitLoading();
+      this.syncLayerUi();
+
+      const delay = isRapid || wasInFlight ? 360 : 0;
+      if (delay > 0) {
+        await new Promise(resolve => {
+          this._windTimer = setTimeout(() => {
+            this._windTimer = null;
+            resolve();
+          }, delay);
+        });
+        if (seq !== this._windSeq) return;
+      }
+
+      const controller = new AbortController();
+      this._windAbort = controller;
+
+      try {
+        const raster = await loadWeatherNext3WindRaster({
+          timeMs: targetMs,
+          caps: this.wn3Caps,
+          signal: controller.signal,
+        });
+        if (seq !== this._windSeq) {
+          raster.texture.dispose();
+          return;
+        }
+        this._windAbort = null;
+        lruSet(this.wn3WindCache, key, raster, this.windRaster, MAX_WN3_CACHE);
+        this.windRaster = raster;
+        this._windWn3Meta = raster.metadata;
+        this.windParticles.setRaster(raster);
+        this._windLoading = false;
+        this._emitLoading();
+        this.syncLayerUi();
+      } catch (error) {
+        if (error && error.name === 'AbortError') return;
+        if (seq !== this._windSeq) return;
+        this._windAbort = null;
+        this._windLoading = false;
+        console.error(`Earth: failed to load WeatherNext 3 wind for ${formatUtcStamp(targetMs)}`, error);
+        this._emitLoading();
+        this._updateSubtitle();
+      }
+      return;
+    }
+
+    this._windIsForecast = false;
+    this._windWn3Meta = null;
+
+    if (!this.windCaps || targetMs > this.windCaps.maxMs || targetMs < this.windCaps.minMs) {
       this._windOutOfRange = true;
       this._windLoading = false;
       this.windParticles.setAvailable(false);
@@ -770,12 +913,122 @@ class Earth {
     }
   }
 
+  async _loadPrecipCloudsForTime(targetMs, { isRapid = false } = {}) {
+    const seq = ++this._precipCloudSeq;
+    const wasInFlight = Boolean(this._precipCloudAbort || this._precipCloudTimer);
+    if (this._precipCloudTimer) {
+      clearTimeout(this._precipCloudTimer);
+      this._precipCloudTimer = null;
+    }
+    if (this._precipCloudAbort) {
+      this._precipCloudAbort.abort();
+      this._precipCloudAbort = null;
+    }
+
+    if (!this._wantsPrecipClouds(targetMs)) {
+      this._precipCloudLoading = false;
+      this._precipCloudMeta = null;
+      this._activePrecipCloudKey = null;
+      if (this.cloudLayer && this.staticCloudTexture) {
+        this.cloudLayer.setCloudTexture(this.staticCloudTexture, { isPrecipProxy: false });
+        this.tileUniforms.uCloudMap.value = this.staticCloudTexture;
+      }
+      this._emitLoading();
+      this.syncLayerUi();
+      return;
+    }
+
+    this._ensureClouds();
+    const slot = resolveWeatherNext3Slot(targetMs, this.wn3Caps);
+    const key = `wn3p:${slot.initIdx}:${slot.leadIdx}`;
+
+    const cached = lruGet(this.wn3PrecipCache, key);
+    if (cached) {
+      this.precipCloudRaster = cached;
+      this._precipCloudMeta = cached.metadata;
+      this._activePrecipCloudKey = key;
+      if (this.cloudLayer) {
+        this.cloudLayer.setCloudTexture(cached.texture, { isPrecipProxy: true });
+        this.tileUniforms.uCloudMap.value = cached.texture;
+      }
+      this._precipCloudLoading = false;
+      this._emitLoading();
+      this.syncLayerUi();
+      return;
+    }
+
+    this._precipCloudLoading = true;
+    this._emitLoading();
+    this._updateSubtitle();
+
+    const delay = isRapid || wasInFlight ? 360 : 0;
+    if (delay > 0) {
+      await new Promise(resolve => {
+        this._precipCloudTimer = setTimeout(() => {
+          this._precipCloudTimer = null;
+          resolve();
+        }, delay);
+      });
+      if (seq !== this._precipCloudSeq) return;
+    }
+
+    const controller = new AbortController();
+    this._precipCloudAbort = controller;
+
+    try {
+      const raster = await loadWeatherNext3PrecipCloudRaster({
+        timeMs: targetMs,
+        caps: this.wn3Caps,
+        signal: controller.signal,
+      });
+      if (seq !== this._precipCloudSeq) {
+        raster.texture.dispose();
+        return;
+      }
+      this._precipCloudAbort = null;
+      lruSet(this.wn3PrecipCache, key, raster, this.precipCloudRaster, MAX_WN3_CACHE);
+      this.precipCloudRaster = raster;
+      this._precipCloudMeta = raster.metadata;
+      this._activePrecipCloudKey = key;
+      if (this.cloudLayer) {
+        this.cloudLayer.setCloudTexture(raster.texture, { isPrecipProxy: true });
+        this.tileUniforms.uCloudMap.value = raster.texture;
+      }
+      this._precipCloudLoading = false;
+      this._emitLoading();
+      this.syncLayerUi();
+    } catch (error) {
+      if (error && error.name === 'AbortError') return;
+      if (seq !== this._precipCloudSeq) return;
+      this._precipCloudAbort = null;
+      this._precipCloudLoading = false;
+      console.error(
+        `Earth: failed to load WeatherNext 3 precipitation clouds for ${formatUtcStamp(targetMs)}`,
+        error,
+      );
+      this._emitLoading();
+      this._updateSubtitle();
+    }
+  }
+
   async _loadWaveForTime(targetMs, { isRapid = false } = {}) {
     if (!this.waveCaps) {
       this._waveLoading = false;
       this._emitLoading();
       return;
     }
+
+    if (targetMs > this.waveCaps.maxMs + 3 * HOUR_MS) {
+      this._waveOutOfRange = true;
+      this._waveLoading = false;
+      this.waveField.setAvailable(false);
+      this.waveField.clearRegionalRaster();
+      this._emitLoading();
+      this.syncLayerUi();
+      return;
+    }
+    this._waveOutOfRange = false;
+    this.waveField.setAvailable(true);
 
     const waveMs = snapWaveTimeMs(targetMs, this.waveCaps);
     const dataset = resolveWaveDatasetForTime(waveMs, this.waveCaps);
@@ -968,10 +1221,17 @@ class Earth {
   }
 
   updateSunDirection(sunPosition, camera) {
+    this._sunDirNorm.copy(sunPosition).normalize();
     this.tileUniforms.uSunDirectionView.value
-      .copy(sunPosition)
-      .normalize()
+      .copy(this._sunDirNorm)
       .transformDirection(camera.matrixWorldInverse);
+    this._invEarthQuat.copy(this.sphereMesh.quaternion).invert();
+    this.tileUniforms.uSunDirectionLocal.value
+      .copy(this._sunDirNorm)
+      .applyQuaternion(this._invEarthQuat);
+    if (this.atmosphere) {
+      this.atmosphere.update(this._sunDirNorm, camera, this.params);
+    }
   }
 
   updateMeteo(delta, camera, sunPosition) {
@@ -990,55 +1250,55 @@ class Earth {
   _ensureClouds() {
     if (this.cloudsLoaded || !this._scene) return;
     this.cloudsLoaded = true;
-    const clouds = textureLoader.load('./textures/planets/earth_clouds_2048.png');
-    clouds.encoding = THREE.sRGBEncoding;
+    const texRes = this.mobile ? '2048' : '4096';
+    const clouds = textureLoader.load(`./textures/planets/earth_clouds_${texRes}.jpg`, tex => {
+      if (!this.cloudLayer || !this.cloudLayer.isPrecipProxy) {
+        this.tileUniforms.uCloudMap.value = tex;
+      }
+    });
+    clouds.wrapS = THREE.RepeatWrapping;
     if (this.mobile) {
       clouds.generateMipmaps = false;
       clouds.minFilter = THREE.LinearFilter;
     }
-    const mat = new THREE.MeshLambertMaterial({
-      color: 0xffffff,
-      blending: THREE.NormalBlending,
-      transparent: true,
-      depthWrite: false,
-      map: clouds,
+    this.staticCloudTexture = clouds;
+    this.cloudLayer = new CloudLayer(this.params, {
+      cloudTexture: clouds,
     });
-    const geo = new THREE.SphereBufferGeometry(CLOUDS_SHELL_RADIUS, 64, 48);
-    this.sphereCloudsMesh = new THREE.Mesh(geo, mat);
-    this.sphereCloudsMesh.renderOrder = 4;
-    this._scene.add(this.sphereCloudsMesh);
+    this._scene.add(this.cloudLayer.mesh);
   }
 
   updateClouds(params, camera) {
     if (params.showClouds) {
       this._ensureClouds();
-      if (this.sphereCloudsMesh) {
-        const dist = camera ? camera.position.length() : 800;
-        const cloudAlpha = THREE.MathUtils.clamp((dist - 256.5) / (266 - 256.5), 0, 1);
-        this.sphereCloudsMesh.material.opacity = cloudAlpha;
-        this.sphereCloudsMesh.visible = cloudAlpha > 0.01;
-        this.sphereCloudsMesh.rotation.y += params.earthRotation * 2;
-        this.sphereCloudsMesh.rotation.z += params.earthRotation / 4;
+      if (this.cloudLayer) {
+        this.cloudLayer.update(params, camera, this._sunDirNorm, this.sphereMesh);
+        this.tileUniforms.uCloudShadowOpacity.value = this.cloudLayer.currentEffectiveOpacity;
+        const deltaRotY = this.cloudLayer.mesh.rotation.y - this.sphereMesh.rotation.y;
+        this.tileUniforms.uCloudUvOffsetX.value = -deltaRotY / (Math.PI * 2);
       }
-    } else if (this.sphereCloudsMesh) {
-      this.sphereCloudsMesh.visible = false;
+    } else {
+      if (this.cloudLayer) this.cloudLayer.mesh.visible = false;
+      this.tileUniforms.uCloudShadowOpacity.value = 0;
     }
   }
 
   loadSpec() {
-    textureLoader.load('./textures/planets/earth_specular_2048.jpg', tex => {
-      tex.encoding = THREE.sRGBEncoding;
+    const texRes = this.mobile ? '2048' : '4096';
+    textureLoader.load(`./textures/planets/earth_specular_${texRes}.jpg`, tex => {
       if (this.mobile) {
         tex.generateMipmaps = false;
         tex.minFilter = THREE.LinearFilter;
       }
       this.sphereMesh.material.specularMap = tex;
+      this.tileUniforms.uOceanMaskEnabled.value = 1;
       this.sphereMesh.material.needsUpdate = true;
     });
   }
 
   loadTerrain() {
-    textureLoader.load('./textures/planets/earth_normal_2048.jpg', tex => {
+    const texRes = this.mobile ? '2048' : '4096';
+    textureLoader.load(`./textures/planets/earth_normal_${texRes}.jpg`, tex => {
       if (this.mobile) {
         tex.generateMipmaps = false;
         tex.minFilter = THREE.LinearFilter;
@@ -1052,15 +1312,20 @@ class Earth {
   addToScene(scene) {
     this._scene = scene;
     scene.add(this.sphereMesh);
-    scene.add(this.sphereAtmoMesh);
+    this.atmosphere.addToScene(scene);
   }
 
   updateTextures(params, camera) {
     const dist = camera ? camera.position.length() : 800;
+    const alt = Math.max(0, dist - EARTH_RADIUS);
     const lowResFade = THREE.MathUtils.clamp((dist - 360) / (560 - 360), 0, 1);
+    const orbitalFactor = THREE.MathUtils.smoothstep(alt, 35, 320);
+
     this.sphereMesh.material.bumpScale = params.mapHeight * lowResFade;
-    this.sphereMesh.material.specular.setScalar(0.11 * lowResFade);
     this.tileUniforms.uTerrainStrength.value = params.mapHeight / 1.8;
+    this.tileUniforms.uSunIntensity.value = params.sunLight ?? 2.2;
+    this.tileUniforms.uAtmosphereIntensity.value = params.atmosphereIntensity ?? 1.0;
+    this.tileUniforms.uZoomOrbitalFactor.value = orbitalFactor;
   }
 }
 

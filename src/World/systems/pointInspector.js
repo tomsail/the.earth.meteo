@@ -99,7 +99,7 @@ function renderSeriesCanvas(canvas, series, { activeTimeMs, rangeMode, hoverMs }
   const plotW = Math.max(10, cssW - padL - padR);
   const plotH = Math.max(10, cssH - padT - padB);
 
-  const { timesMs, values, layer } = series;
+  const { timesMs, values, valuesLow, valuesHigh, layer } = series;
   if (!timesMs.length) return null;
 
   const { startMs, endMs } = computeVisibleWindow(timesMs, activeTimeMs, rangeMode);
@@ -119,6 +119,8 @@ function renderSeriesCanvas(canvas, series, { activeTimeMs, rangeMode, hoverMs }
       sumV += v;
       validCount++;
     }
+    if (valuesLow && Number.isFinite(valuesLow[i]) && valuesLow[i] < minV) minV = valuesLow[i];
+    if (valuesHigh && Number.isFinite(valuesHigh[i]) && valuesHigh[i] > maxV) maxV = valuesHigh[i];
   }
 
   if (validCount === 0) {
@@ -177,6 +179,56 @@ function renderSeriesCanvas(canvas, series, { activeTimeMs, rangeMode, hoverMs }
     else if (k === nXTicks) ctx.textAlign = 'right';
     else ctx.textAlign = 'center';
     ctx.fillText(formatAxisTick(t, spanMs), px, padT + plotH + 4);
+  }
+
+  // Optional p10–p90 ensemble spread ribbon (WeatherNext 3 wind forecast)
+  if (valuesLow && valuesHigh) {
+    ctx.fillStyle = 'rgba(122, 196, 255, 0.17)';
+    ctx.beginPath();
+    let hasBand = false;
+    for (let i = iStart; i <= iEnd; i++) {
+      const hi = valuesHigh[i];
+      if (!Number.isFinite(hi)) continue;
+      const x = xOf(timesMs[i]);
+      const y = yOf(hi);
+      if (!hasBand) {
+        ctx.moveTo(x, y);
+        hasBand = true;
+      } else {
+        ctx.lineTo(x, y);
+      }
+    }
+    if (hasBand) {
+      for (let i = iEnd; i >= iStart; i--) {
+        const lo = valuesLow[i];
+        if (!Number.isFinite(lo)) continue;
+        ctx.lineTo(xOf(timesMs[i]), yOf(lo));
+      }
+      ctx.closePath();
+      ctx.fill();
+
+      // Subtle dashed p90 upper envelope guide
+      ctx.strokeStyle = 'rgba(122, 196, 255, 0.34)';
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      let upDown = false;
+      for (let i = iStart; i <= iEnd; i++) {
+        const hi = valuesHigh[i];
+        if (!Number.isFinite(hi)) {
+          upDown = false;
+          continue;
+        }
+        const x = xOf(timesMs[i]);
+        const y = yOf(hi);
+        if (!upDown) {
+          ctx.moveTo(x, y);
+          upDown = true;
+        } else {
+          ctx.lineTo(x, y);
+        }
+      }
+      ctx.stroke();
+    }
   }
 
   // Waveform plot: min-max pixel-bucket envelope preserves every storm peak at 100k+ points
@@ -375,7 +427,8 @@ export class PointInspector {
 
     this.selected = null; // { localDir: THREE.Vector3, lat, lon }
     this.collapsed = false;
-    this.rangeMode = 'full';
+    this.rangeMode = '7d';
+    this._userSelectedRange = false;
     this.hoverMs = null;
     this.loadedSeries = []; // array of { layer, store, status, series?, error?, panelEls?, layout? }
     this._activePlanSig = '';
@@ -395,6 +448,7 @@ export class PointInspector {
     this.collapseBtn = document.getElementById('ts-collapse');
     this.closeBtn = document.getElementById('ts-close');
     this.bodyEl = document.getElementById('ts-body');
+    this.sourceEl = document.getElementById('ts-source');
     this.rangeBtns = Array.from(document.querySelectorAll('#ts-ranges button'));
 
     this._activePointers = new Set();
@@ -453,11 +507,8 @@ export class PointInspector {
 
     for (const btn of this.rangeBtns) {
       btn.addEventListener('click', () => {
-        this.rangeMode = btn.dataset.range || 'full';
+        this._setRangeMode(btn.dataset.range || 'full', { userChosen: true });
         this.hoverMs = null;
-        for (const b of this.rangeBtns) {
-          b.classList.toggle('is-active', b === btn);
-        }
         this._redrawAllCharts();
       });
     }
@@ -535,10 +586,29 @@ export class PointInspector {
     this.selectPoint({ localDir, lat, lon, clientX, clientY });
   }
 
+  _defaultRangeModeForCurrentTime() {
+    const timeMs = this.earth.activeTimeMs;
+    const windMaxMs = this.earth.caps?.windMaxMs;
+    const isForecast = Boolean(
+      this.earth._windIsForecast ||
+        (Number.isFinite(windMaxMs) && Number.isFinite(timeMs) && timeMs > windMaxMs),
+    );
+    return isForecast ? '7d' : '30d';
+  }
+
+  _setRangeMode(mode, { userChosen = false } = {}) {
+    this.rangeMode = mode;
+    this._userSelectedRange = userChosen;
+    for (const b of this.rangeBtns) {
+      b.classList.toggle('is-active', (b.dataset.range || 'full') === mode);
+    }
+  }
+
   selectPoint({ localDir, lat, lon, clientX = null, clientY = null }) {
     this.selected = { localDir: localDir.clone(), lat, lon };
     this.collapsed = false;
     this.hoverMs = null;
+    this._setRangeMode(this._defaultRangeModeForCurrentTime(), { userChosen: false });
 
     const coordText = formatCoord(lat, lon);
     if (this.coordsEl) this.coordsEl.textContent = coordText;
@@ -591,8 +661,8 @@ export class PointInspector {
     const approxH = 396;
     const preferRight = px < vw * 0.52;
     let x = preferRight ? px + gap : px - gap - w;
-    // Keep clear of left zoom rail (54px) and right dat.GUI (285px)
-    const minX = 56;
+    // Keep clear of left margin and right dat.GUI / bottom-right zoom rail (290px)
+    const minX = 16;
     const maxX = Math.max(minX, vw - w - 290);
     x = Math.min(maxX, Math.max(minX, x));
 
@@ -619,6 +689,10 @@ export class PointInspector {
     if (!this.selected) return;
     const timeMs = this.earth.activeTimeMs;
     if (!Number.isFinite(timeMs)) return;
+
+    if (!this._userSelectedRange) {
+      this._setRangeMode(this._defaultRangeModeForCurrentTime(), { userChosen: false });
+    }
 
     const plan = getActiveTimeseriesPlan(
       this.params,
@@ -663,6 +737,17 @@ export class PointInspector {
       msg.textContent = 'Enable Wind or an Ocean layer to inspect time series.';
       this.bodyEl.appendChild(msg);
       return;
+    }
+
+    if (this.sourceEl) {
+      const hasWn3 = plan.some(p => p.store?.provider === 'weathernext3');
+      const hasZarr = plan.some(p => p.store?.provider !== 'weathernext3');
+      this.sourceEl.textContent =
+        hasWn3 && hasZarr
+          ? 'ARCO Zarr · WeatherNext 3'
+          : hasWn3
+            ? 'WeatherNext 3 (p10–p90)'
+            : 'ARCO Zarr';
     }
 
     for (const item of plan) {
@@ -749,7 +834,10 @@ export class PointInspector {
     canvas.className = 'ts-canvas';
     const statusEl = document.createElement('div');
     statusEl.className = 'ts-panel-status';
-    statusEl.textContent = `Fetching ${store.tierName} Zarr…`;
+    statusEl.textContent =
+      store.provider === 'weathernext3'
+        ? 'Fetching WeatherNext 3 forecast…'
+        : `Fetching ${store.tierName} Zarr…`;
     canvasWrap.append(canvas, statusEl);
 
     const statsEl = document.createElement('div');
@@ -802,13 +890,19 @@ export class PointInspector {
     });
     entry.layout = layout;
 
-    const { timesMs, values, layer } = entry.series;
+    const { timesMs, values, valuesLow, valuesHigh, layer } = entry.series;
     const queryMs = this.hoverMs ?? activeTimeMs;
     const idx = Number.isFinite(queryMs) ? findNearestTimeIndex(timesMs, queryMs) : -1;
     const v = idx >= 0 ? values[idx] : NaN;
     if (Number.isFinite(v)) {
       const prefix = this.hoverMs != null ? `${formatUtcShort(timesMs[idx])} · ` : '';
-      valEl.textContent = `${prefix}${v.toFixed(2)} ${layer.units}`;
+      const lo = valuesLow && idx >= 0 ? valuesLow[idx] : NaN;
+      const hi = valuesHigh && idx >= 0 ? valuesHigh[idx] : NaN;
+      const spread =
+        Number.isFinite(lo) && Number.isFinite(hi)
+          ? ` (${lo.toFixed(1)}–${hi.toFixed(1)})`
+          : '';
+      valEl.textContent = `${prefix}${v.toFixed(1)} ${layer.units}${spread}`;
     } else {
       valEl.textContent = '—';
     }
@@ -816,9 +910,10 @@ export class PointInspector {
     if (layout && layout.validCount > 0) {
       const spanStart = formatUtcShort(layout.startMs).slice(0, 10);
       const spanEnd = formatUtcShort(layout.endMs).slice(0, 10);
+      const spreadTag = valuesLow && valuesHigh ? ' · p10–p90' : '';
       statsEl.textContent =
         `x̄ ${layout.mean.toFixed(2)}  ↓ ${layout.min.toFixed(2)}  ↑ ${layout.max.toFixed(2)} ${layer.units}` +
-        `  ·  ${spanStart} → ${spanEnd}`;
+        `${spreadTag}  ·  ${spanStart} → ${spanEnd}`;
     } else {
       statsEl.textContent = 'No ocean data at selected point';
     }
@@ -914,6 +1009,7 @@ export class PointInspector {
   close() {
     this.selected = null;
     this.collapsed = false;
+    this._userSelectedRange = false;
     this.hoverMs = null;
     this._activePlanSig = '';
     this._userPositioned = false;

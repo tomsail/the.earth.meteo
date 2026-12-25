@@ -1,5 +1,6 @@
 import { fetchZarrPointSeries, resolveGeoChunkedStoreUrl } from './zarrClient.js';
 import { pickRegionalModel, resolveRegionalDatasetForTime } from './regionalModels.js';
+import { fetchWeatherNext3WindPointSeries } from './weatherNext3.js';
 
 const PHY_ANFC_DEFAULT_START_MS = Date.UTC(2022, 5, 1);
 
@@ -59,6 +60,13 @@ const GLOBAL_STORES = {
     tierName: 'Multiyear Archive',
     fallbackUrl:
       'https://s3.waw3-1.cloudferro.com/mdl-arco-geo-062/arco/WIND_GLO_PHY_L4_MY_012_006/cmems_obs-wind_glo_phy_my_l4_0.125deg_PT1H_202211/geoChunked.zarr',
+  },
+  wind_wn3_fc: {
+    productId: 'Google DeepMind WeatherNext 3',
+    datasetId: 'google_weathernext3_ensemble_mean',
+    tier: 'WN3 FC',
+    tierName: 'WeatherNext 3 0.1° Forecast (p10–p90)',
+    provider: 'weathernext3',
   },
 };
 
@@ -190,8 +198,16 @@ export const TIMESERIES_LAYERS = [
     color: '#7ac4ff',
     fillColor: 'rgba(122, 196, 255, 0.14)',
     isActive: (params, earth) =>
-      Boolean(params.showWind && earth.windCaps && !earth._windOutOfRange),
+      Boolean(params.showWind && !earth._windOutOfRange && (earth.windCaps || earth.wn3Caps)),
     resolveGlobalStore: (timeMs, earth) => {
+      const windMaxMs = earth.windCaps?.maxMs ?? -Infinity;
+      if (earth._windIsForecast || timeMs > windMaxMs) {
+        return {
+          store: GLOBAL_STORES.wind_wn3_fc,
+          minTimeMs: null,
+          maxTimeMs: null,
+        };
+      }
       const nrtStart = earth.windCaps?.nrt?.minMs ?? Infinity;
       const isNrt = timeMs >= nrtStart;
       const store = isNrt ? GLOBAL_STORES.wind_nrt : GLOBAL_STORES.wind_my;
@@ -202,7 +218,10 @@ export const TIMESERIES_LAYERS = [
         maxTimeMs: bounds?.maxMs ?? null,
       };
     },
-    async fetchSeries({ storeUrl, lat, lon, minTimeMs, maxTimeMs, signal }) {
+    async fetchSeries({ store, storeUrl, lat, lon, minTimeMs, maxTimeMs, signal }) {
+      if (store?.provider === 'weathernext3') {
+        return fetchWeatherNext3WindPointSeries({ lat, lon, signal });
+      }
       const [uRes, vRes] = await Promise.all([
         fetchZarrPointSeries({
           storeUrl,
@@ -299,12 +318,12 @@ async function fetchFromStore({ layer, store, minTimeMs, maxTimeMs, lat, lon, si
     return hit;
   }
 
-  const storeUrl = await resolveGeoChunkedStoreUrl(
-    store.productId,
-    store.datasetId,
-    store.fallbackUrl,
-  );
+  const storeUrl =
+    store.provider === 'weathernext3'
+      ? null
+      : await resolveGeoChunkedStoreUrl(store.productId, store.datasetId, store.fallbackUrl);
   const raw = await layer.fetchSeries({
+    store,
     storeUrl,
     lat,
     lon,
@@ -319,6 +338,8 @@ async function fetchFromStore({ layer, store, minTimeMs, maxTimeMs, lat, lon, si
     store,
     timesMs: raw.timesMs,
     values: raw.values,
+    valuesLow: raw.valuesLow || null,
+    valuesHigh: raw.valuesHigh || null,
     actualLat: raw.actualLat,
     actualLon: raw.actualLon,
     stats,

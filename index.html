@@ -113,9 +113,8 @@ a:focus-visible {
 
 #zoom-control {
   position: fixed;
-  left: max(12px, env(safe-area-inset-left));
-  top: 50%;
-  transform: translateY(-50%);
+  right: max(12px, env(safe-area-inset-right));
+  bottom: max(12px, env(safe-area-inset-bottom));
   z-index: 3;
   display: flex;
   flex-direction: column;
@@ -545,15 +544,15 @@ a:focus-visible {
 
 #bottom-dock {
   position: fixed;
-  left: 50%;
+  left: 0;
+  right: 0;
   bottom: max(12px, env(safe-area-inset-bottom));
-  transform: translateX(-50%);
   z-index: 4;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 6px;
-  max-width: calc(100vw - 24px);
+  padding: 0 max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left));
   pointer-events: none;
   user-select: none;
 }
@@ -618,6 +617,7 @@ a:focus-visible {
 }
 
 #time-trigger {
+  position: relative;
   min-width: 0;
   gap: 7px;
   height: 30px;
@@ -634,9 +634,11 @@ a:focus-visible {
 
 #time-bar[data-loading="true"] #time-trigger::after {
   content: "";
-  display: inline-block;
-  width: 5px;
-  height: 5px;
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 4px;
+  height: 4px;
   border-radius: 50%;
   background: #9ac7e8;
   animation: pulse 0.8s ease-in-out infinite alternate;
@@ -889,13 +891,18 @@ a:focus-visible {
 
 #legends-row {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   justify-content: center;
+  width: 100%;
+  max-width: 444px;
   gap: 6px;
   pointer-events: none;
 }
 
 .legend-box {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 218px;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -916,7 +923,7 @@ a:focus-visible {
 
 .wind-legend-bar,
 .ocean-legend-bar {
-  width: 196px;
+  width: 100%;
   height: 6px;
   border-radius: 3px;
 }
@@ -961,10 +968,10 @@ a:focus-visible {
 
 #about-open {
   position: fixed;
-  right: max(12px, env(safe-area-inset-right));
-  bottom: max(12px, env(safe-area-inset-bottom));
-  z-index: 2;
-  padding: 7px 10px;
+  top: max(12px, env(safe-area-inset-top));
+  left: max(12px, env(safe-area-inset-left));
+  z-index: 4;
+  padding: 6px 10px;
   border: 1px solid rgb(255 255 255 / 14%);
   border-radius: 3px;
   background: rgb(5 8 12 / 72%);
@@ -1043,9 +1050,22 @@ a:focus-visible {
   to { opacity: 0.25; }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 1020px) {
+  #info {
+    padding-top: calc(32px + env(safe-area-inset-top));
+  }
+
   #bottom-dock {
-    bottom: calc(46px + env(safe-area-inset-bottom));
+    bottom: calc(44px + env(safe-area-inset-bottom));
+  }
+}
+
+@media (max-width: 760px) {
+  #about-open {
+    top: max(8px, env(safe-area-inset-top));
+    left: max(8px, env(safe-area-inset-left));
+    padding: 5px 8px;
+    font-size: 10.5px;
   }
 
   .time-arrow {
@@ -1064,37 +1084,122 @@ a:focus-visible {
   }
 
   #zoom-control {
-    left: max(8px, env(safe-area-inset-left));
+    right: max(8px, env(safe-area-inset-right));
+    bottom: max(8px, env(safe-area-inset-bottom));
     padding: 3px;
   }
 
   .zoom-btn {
-    width: 34px;
-    height: 32px;
-    font-size: 18px;
+    width: 32px;
+    height: 30px;
+    font-size: 17px;
   }
 
   #zoom-track {
-    width: 32px;
-    height: 104px;
+    width: 30px;
+    height: 92px;
   }
 
   #zoom-thumb {
-    width: 16px;
-    height: 16px;
+    width: 15px;
+    height: 15px;
+  }
+}
+
+@media (max-height: 520px) and (min-width: 601px) {
+  #info {
+    padding-top: calc(28px + env(safe-area-inset-top));
+    gap: 2px;
+  }
+
+  #info strong {
+    font-size: 13px;
+  }
+
+  #info span {
+    font-size: 11px;
+    line-height: 1.35;
+  }
+
+  #tile-status {
+    bottom: max(8px, env(safe-area-inset-bottom));
+    left: max(8px, env(safe-area-inset-left));
+    padding: 5px 8px;
+    font-size: 10px;
+  }
+
+  #bottom-dock {
+    bottom: calc(36px + env(safe-area-inset-bottom));
+    gap: 4px;
+  }
+
+  #time-bar {
+    padding: 2px;
+  }
+
+  .time-arrow {
+    min-width: 30px;
+    height: 28px;
+    font-size: 16px;
+  }
+
+  #time-trigger,
+  #time-latest {
+    height: 28px;
+    font-size: 11px;
+  }
+
+  #legends-row {
+    max-width: 400px;
+    gap: 5px;
+  }
+
+  .legend-box {
+    padding: 4px 8px;
+    gap: 3px;
+    font-size: 9.5px;
+  }
+
+  .wind-legend-bar,
+  .ocean-legend-bar {
+    height: 5px;
+  }
+
+  #zoom-control {
+    right: max(8px, env(safe-area-inset-right));
+    bottom: max(8px, env(safe-area-inset-bottom));
+    gap: 2px;
+    padding: 3px;
+  }
+
+  .zoom-btn {
+    width: 28px;
+    height: 24px;
+    font-size: 15px;
+  }
+
+  #zoom-track {
+    width: 26px;
+    height: 74px;
+    margin: 2px 0;
+  }
+
+  #zoom-thumb {
+    width: 13px;
+    height: 13px;
   }
 }
 
 @media (max-width: 600px) {
   #info {
     align-items: flex-start;
-    max-width: calc(100% - 24px);
-    padding-top: calc(34px + env(safe-area-inset-top));
+    max-width: calc(100% - 16px);
+    padding-top: calc(38px + env(safe-area-inset-top));
     text-align: left;
   }
 
   #tile-status {
-    max-width: calc(100vw - 120px);
+    max-width: calc(100vw - 24px);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1104,9 +1209,14 @@ a:focus-visible {
     max-height: calc(100dvh - 208px);
   }
 
+  #zoom-control {
+    right: max(8px, env(safe-area-inset-right));
+    bottom: calc(130px + env(safe-area-inset-bottom));
+  }
+
   #bottom-dock {
-    width: calc(100vw - 16px);
-    max-width: calc(100vw - 16px);
+    bottom: calc(44px + env(safe-area-inset-bottom));
+    padding: 0 max(8px, env(safe-area-inset-right)) 0 max(8px, env(safe-area-inset-left));
     gap: 5px;
   }
 
@@ -1150,6 +1260,7 @@ a:focus-visible {
 
   #legends-row {
     width: 100%;
+    max-width: 100%;
     flex-wrap: nowrap;
     gap: 5px;
   }
@@ -1277,7 +1388,7 @@ a:focus-visible {
       <div id="ts-body"></div>
       <footer id="ts-footer">
         <span>Click chart to jump to timestamp</span>
-        <span>ARCO Zarr</span>
+        <span id="ts-source">ARCO Zarr</span>
       </footer>
     </section>
 
@@ -1307,7 +1418,7 @@ a:focus-visible {
         </div>
         <div class="cal-footer">
           <span id="cal-range"></span>
-          <button id="cal-latest-btn" type="button">Latest NRT</button>
+          <button id="cal-latest-btn" type="button">Now</button>
         </div>
       </div>
 
@@ -1322,7 +1433,7 @@ a:focus-visible {
           <span id="time-tier" hidden>NRT</span>
         </button>
         <button id="time-next" class="time-arrow" type="button" aria-label="Next hour" title="Next hour (→, Shift+→ for +1 day)">›</button>
-        <button id="time-latest" type="button" title="Jump to latest NRT hour (End)" hidden>Latest</button>
+        <button id="time-latest" type="button" title="Jump to current UTC hour (End)">Now</button>
       </nav>
 
       <div id="legends-row">
@@ -1359,16 +1470,17 @@ a:focus-visible {
         <li><strong>Wind streamlines</strong>: GPU ping-pong FBO RK2 tangent-plane advection with a 5-band zoom-adaptive particle pyramid locked to the globe surface.</li>
         <li><strong>Interchangeable ocean layers (with Wind always on top)</strong>: switch seamlessly between <strong>Waves</strong> (GPU-advected wave-crest fronts + <code>Hm0</code>), <strong>Temperature (SST, <code>thetao</code>)</strong>, and <strong>Salinity (SSS, <code>so</code>)</strong> directly from Copernicus Marine <code>GLOBAL_ANALYSISFORECAST_PHY_001_024</code> / <code>GLOBAL_MULTIYEAR_PHY_001_030</code> (GLORYS12) and <code>GLOBAL_ANALYSISFORECAST_WAV_001_027</code> / <code>GLOBAL_MULTIYEAR_WAV_001_032</code>.</li>
         <li><strong>Zoom-gated regional high-resolution nesting</strong>: zooming into European/Arctic basins automatically promotes Copernicus Marine regional models over Global for shaders, wave-crest particles, and Zarr point time series — <strong>Black Sea (2.5 km)</strong>, <strong>NW Shelf (1.5 km)</strong>, <strong>Baltic (2 km)</strong>, <strong>IBI (2.7 km)</strong>, <strong>Mediterranean (4.2 km)</strong>, and <strong>Arctic (3–6 km)</strong> (both ANFC and regional MY reanalyses), plus native 0.125° wind tiles.</li>
-        <li><strong>Point time series</strong>: tap or click anywhere on the ocean to pin a high-contrast target reticle on the globe linked by a slim leader line to a draggable full-dataset ARCO Zarr time-series card (automatically matching active Wind + Waves/SST/SSS and forecast vs hindcast). Minimize with <code>−</code> to keep the pin marked on the map.</li>
-        <li><strong>Time navigation</strong>: use <code>‹</code> / <code>›</code> buttons (tap or press-and-hold) or keyboard <code>←</code> / <code>→</code> to step by 1 hour (<code>Shift+←/→</code> for ±1 day, <code>End</code> for latest NRT), or click the date to open the UTC calendar and hour slider.</li>
+        <li><strong>Point time series</strong>: tap or click anywhere on the globe to pin a high-contrast target reticle linked by a slim leader line to a draggable time-series card — full CMEMS ARCO Zarr archive for Waves/SST/SSS/NRT Wind, plus live 15-day hourly <strong>WeatherNext 3</strong> ensemble-mean wind forecast (with <code>p10–p90</code> spread band via <a href="https://open-meteo.com/en/docs/google-weathernext3-api" target="_blank" rel="noopener">Open-Meteo</a>) in Forecast mode. Minimize with <code>−</code> to keep the pin marked on the map.</li>
+        <li><strong>Time navigation</strong>: opens at your current system UTC hour; use <code>‹</code> / <code>›</code> buttons (tap or press-and-hold) or keyboard <code>←</code> / <code>→</code> to step by 1 hour (<code>Shift+←/→</code> for ±1 day, <code>End</code> / <code>Now</code> to jump back to current time), or click the date to open the UTC calendar and hour slider.</li>
         <li><strong>Zoom slider</strong>: use the left vertical zoom rail (drag thumb, tap <code>+</code>/<code>−</code>, or press <code>+</code>/<code>−</code>) — clamped cleanly above the Earth surface and wind/wave shells at maximum Esri imagery resolution.</li>
-        <li><strong>Synced solar terminator</strong>: USNO/NOAA astronomical subsolar ephemeris locked to the selected UTC date and hour.</li>
+        <li><strong>WeatherNext 3 AI Forecast (+15 days, 0.1° hourly)</strong>: stepping into Forecast (<code>FC</code>) mode seamlessly continues global 10 m wind streamlines across oceans &amp; continents and switches the 3D cloud deck to live georeferenced <strong>Google DeepMind WeatherNext 3</strong> precipitation-proxy storm clouds streamed directly from Icechunk/Zarr via <a href="https://dynamical.org/catalog/google-weathernext3-forecast-15-day-0-1-degree-virtual/" target="_blank" rel="noopener">dynamical.org</a>.</li>
+        <li><strong>Orbital realism &amp; synced solar terminator</strong>: USNO/NOAA astronomical subsolar ephemeris driving a Rayleigh/Mie atmospheric scattering shell, volumetric occlusion-masked sun rays &amp; orbital flare, Fresnel ocean sun-glint, and self-shadowed 3D storm clouds with surface shadows.</li>
       </ul>
       <h3>URL query overrides</h3>
       <ul>
-        <li><code>?time=2026-12-24T00:00:00Z</code> — open directly at a specific UTC date/hour (clamped to available CMEMS range)</li>
+        <li><code>?time=2026-12-26T12:00:00Z</code> — open directly at a specific UTC date/hour (clamped to available CMEMS / WeatherNext 3 range)</li>
         <li><code>?ocean=waves|temperature|salinity|none</code> — initial ocean layer beneath Wind</li>
-        <li><code>?wind=0</code> / <code>?waves=0</code> / <code>?waveHeight=0</code> — initial wind, wave crests, and Hm0 toggles</li>
+        <li><code>?wind=0</code> / <code>?waves=0</code> / <code>?waveHeight=0</code> / <code>?clouds=0|precip|static</code> — initial layer toggles</li>
         <li><code>?lat=40&amp;lon=14&amp;dist=340</code> — initial camera position</li>
         <li><code>?density=0.5</code> — initial wind field density scale (0.2–1.0)</li>
         <li><code>?mobile=1</code> / <code>?mobile=0</code> — force mobile or desktop tier</li>

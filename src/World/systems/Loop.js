@@ -10,7 +10,7 @@ class Loop {
     this.updatables = [];
   }
 
-  start(stats, orbitControls, sun, earth, params, zoomControl, pointInspector) {
+  start(stats, orbitControls, sun, earth, params, zoomControl, pointInspector, godRaysPass) {
     this.renderer.setAnimationLoop(() => {
       const delta = this.tick();
       if (stats) stats.update();
@@ -31,6 +31,7 @@ class Loop {
       if (pointInspector) pointInspector.updateLeader();
 
       this.renderer.render(this.scene, this.camera);
+      if (godRaysPass) godRaysPass.render(this.camera, sun, params);
     });
   }
 

@@ -6,7 +6,7 @@ export const EARTH_RADIUS = EARTH_R * EARTH_SCALE; // 254.84 world units (1 unit
 export const WAVE_HEIGHT_RADIUS = EARTH_RADIUS * 1.00010; // 254.865 (Hm0 color field, ocean-masked)
 export const WAVE_CREST_RADIUS = EARTH_RADIUS * 1.00018; // 254.886 (propagating white wave crests)
 export const WIND_SHELL_RADIUS = EARTH_RADIUS * 1.00025; // 254.904 (+1.6 km, strictly outside surface)
-export const CLOUDS_SHELL_RADIUS = EARTH_RADIUS * 1.0008; // 255.044 (+5.1 km, fades out near surface)
+export const CLOUDS_SHELL_RADIUS = EARTH_RADIUS * 1.0022; // 255.40 (~14 km tropopause height, fades out near surface)
 
 // Hard camera bounds: MIN_ALTITUDE stays cleanly above both Earth surface and wind shell (~5.5 km, Esri z15-z17)
 export const MIN_ALTITUDE = 0.22;

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { calcPosFromLatLonRad } from './camera.js';
 
 const SUN_DISTANCE = 9000;
-const SUN_CORONA_SIZE = 1800;
+const SUN_CORONA_SIZE = 3200;
 const DEG2RAD = Math.PI / 180;
 const RAD2DEG = 180 / Math.PI;
 
@@ -35,6 +35,7 @@ function createSunCoronaMaterial() {
   return new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
+    depthTest: true,
     blending: THREE.AdditiveBlending,
     uniforms: {
       uIntensity: { value: 1.0 },
@@ -50,18 +51,31 @@ function createSunCoronaMaterial() {
       precision highp float;
       uniform float uIntensity;
       varying vec2 vUv;
+
       void main() {
         vec2 p = vUv * 2.0 - 1.0;
         float r = length(p);
         if (r > 1.0) discard;
-        float core = exp(-r * r * 58.0);
-        float innerGlow = exp(-r * 6.5) * 0.65;
-        float outerHalo = pow(max(0.0, 1.0 - r), 3.2) * 0.28;
-        vec3 col = vec3(1.0, 0.98, 0.92) * core
-          + vec3(1.0, 0.88, 0.68) * innerGlow
-          + vec3(0.65, 0.82, 1.0) * outerHalo;
-        float alpha = clamp((core + innerGlow + outerHalo) * uIntensity, 0.0, 1.0);
-        gl_FragColor = vec4(col * uIntensity, alpha);
+
+        float angle = atan(p.y, p.x);
+
+        // Photosphere blazing core + warm inner corona + delicate organic coronal rays + outer scatter halo
+        float disc = smoothstep(0.11, 0.045, r);
+        float coreGlow = exp(-r * r * 62.0) * 1.45;
+        float innerCorona = exp(-r * 7.2) * 0.82;
+        float rayMod = 0.72 + 0.18 * sin(angle * 7.0 + 0.6) + 0.10 * cos(angle * 13.0 - 1.1);
+        float coronalRays = pow(max(0.0, 1.0 - r), 3.6) * rayMod * 0.34;
+        float outerHalo = pow(max(0.0, 1.0 - r), 2.4) * 0.14;
+
+        vec3 col =
+          vec3(1.0, 0.99, 0.95) * (disc * 1.6 + coreGlow)
+          + vec3(1.0, 0.87, 0.64) * (innerCorona + coronalRays)
+          + vec3(0.68, 0.84, 1.0) * outerHalo;
+
+        col *= uIntensity;
+        // Soft shoulder to stay luminous without flat banding
+        col = col / (1.0 + col * 0.25);
+        gl_FragColor = vec4(col, 1.0);
       }
     `,
   });
@@ -70,7 +84,7 @@ function createSunCoronaMaterial() {
 class Sun {
   constructor(params) {
     this.params = params;
-    this.ambient = new THREE.AmbientLight(0x333333);
+    this.ambient = new THREE.AmbientLight(0x161c28);
     this.spotLight = new THREE.DirectionalLight(0xffffff, params.sunLight);
     this.direction = new THREE.Vector3(1, 0, 0);
     this.fixedTime = parseQueryTime();
@@ -81,6 +95,7 @@ class Sun {
       new THREE.PlaneBufferGeometry(SUN_CORONA_SIZE, SUN_CORONA_SIZE),
       this.coronaMaterial,
     );
+    this.source.renderOrder = 2;
 
     this.syncToDate(this.fixedTime || new Date());
   }
@@ -117,7 +132,7 @@ class Sun {
       this.syncToDate(new Date());
     }
     this.spotLight.intensity = params.sunLight;
-    this.coronaMaterial.uniforms.uIntensity.value = Math.min(1.2, params.sunLight * 0.55);
+    this.coronaMaterial.uniforms.uIntensity.value = Math.min(1.5, params.sunLight * 0.58);
     if (camera) this.source.quaternion.copy(camera.quaternion);
   }
 }

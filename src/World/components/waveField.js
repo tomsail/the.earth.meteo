@@ -685,6 +685,7 @@ export class WaveField {
     this.crestRadius = crestRadius;
     this.params = params;
     this.rasterReady = false;
+    this.available = true;
     this.initialized = false;
     this.failed = false;
 
@@ -742,6 +743,9 @@ export class WaveField {
       transparent: true,
       depthTest: true,
       depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -2,
       blending: THREE.NormalBlending,
     });
     this.heightMesh = new THREE.Mesh(this.heightGeo, this.heightMaterial);
@@ -1051,8 +1055,20 @@ export class WaveField {
     this.initialized = true;
   }
 
+  setAvailable(avail) {
+    this.available = Boolean(avail);
+    if (!this.available) {
+      this.heightMesh.visible = false;
+      if (this.crestMesh) this.crestMesh.visible = false;
+    }
+  }
+
   update(dt, camera, sunPosition, parentGlobe) {
-    if (!this.rasterReady) return;
+    if (!this.rasterReady || !this.available) {
+      this.heightMesh.visible = false;
+      if (this.crestMesh) this.crestMesh.visible = false;
+      return;
+    }
 
     this._sunLocal.copy(sunPosition);
     parentGlobe.worldToLocal(this._sunLocal).normalize();

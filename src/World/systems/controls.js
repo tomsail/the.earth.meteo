@@ -64,11 +64,19 @@ function initParams() {
   };
   const qOcean = (q.get('ocean') || '').toLowerCase();
   const oceanLayer = VALID_OCEAN_LAYERS.has(qOcean) ? qOcean : 'waves';
+  const qClouds = (q.get('clouds') || '').toLowerCase();
+  const showClouds = qClouds === '0' || qClouds === 'false' ? false : true;
+  const cloudMode =
+    qClouds === 'precip' ? 'precip' : qClouds === 'static' ? 'static' : 'auto';
 
   return {
-    sunLight: 2,
+    sunLight: 2.2,
+    sunRays: 1.0,
+    atmosphereIntensity: 1.0,
     earthRotation: 0,
-    showClouds: false,
+    showClouds,
+    cloudMode,
+    cloudOpacity: 0.46,
 
     oceanLayer,
     oceanOpacity: 0.72,
@@ -129,11 +137,32 @@ function initGui(params, earth) {
       if (earth) earth.setOceanLayer(layer);
     });
   gui.add(params, 'earthRotation', 0, 0.0006).name('Rotation speed');
-  gui.add(params, 'showClouds').name('Show clouds');
+  gui
+    .add(params, 'showClouds')
+    .name('Show clouds')
+    .onChange(() => {
+      if (earth) earth.refreshCloudsMode();
+    });
+  gui
+    .add(params, 'cloudMode', {
+      'Auto (FC Precip)': 'auto',
+      'WN3 Precip (0.1°)': 'precip',
+      'Static MODIS': 'static',
+    })
+    .name('Cloud source')
+    .onChange(() => {
+      if (earth) earth.refreshCloudsMode();
+    });
   gui.add(params, 'satelliteMix', 0, 1, 0.01).name('Satellite blend');
 
   const windFolder = gui.addFolder('Wind (top)');
-  windFolder.add(params, 'showWind').name('Show wind').onChange(() => syncLegends(params, earth));
+  windFolder
+    .add(params, 'showWind')
+    .name('Show wind')
+    .onChange(() => {
+      if (earth) earth.refreshWindVisibility();
+      else syncLegends(params, earth);
+    });
   windFolder
     .add(params, 'windStyle', { Speed: 'speed', White: 'white' })
     .name('Style')
@@ -164,6 +193,12 @@ function initGui(params, earth) {
   physicsFolder = gui.addFolder('Ocean (SST / SSS)');
   physicsFolder.add(params, 'oceanOpacity', 0.15, 0.95, 0.02).name('Layer opacity');
   physicsFolder.open();
+
+  const spaceFolder = gui.addFolder('Space & lighting');
+  spaceFolder.add(params, 'sunLight', 0.5, 3.5, 0.05).name('Sun intensity');
+  spaceFolder.add(params, 'sunRays', 0.0, 1.5, 0.05).name('Sun rays');
+  spaceFolder.add(params, 'atmosphereIntensity', 0.0, 2.0, 0.05).name('Atmosphere');
+  spaceFolder.add(params, 'cloudOpacity', 0.1, 1.0, 0.02).name('Cloud opacity');
 
   syncFolderVisibility(params.oceanLayer);
   syncLegends(params, earth);
