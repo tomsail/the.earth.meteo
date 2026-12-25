@@ -54,10 +54,32 @@ async function getArray(name) {
   return arr;
 }
 
+function hasFiniteSample(arr) {
+  if (!arr || !arr.length) return false;
+  const step = Math.max(1, Math.floor(arr.length / 96));
+  for (let i = 0; i < arr.length; i += step) {
+    if (Number.isFinite(arr[i])) return true;
+  }
+  return false;
+}
+
+async function probeChunkPopulated(store, varName, initIdx, leadIdx = 0) {
+  try {
+    const res = await store.getRange(
+      `/${varName}/c/${initIdx}/${STAT_MEAN_IDX}/${leadIdx}/0/0`,
+      { offset: 0, length: 4 },
+    );
+    return Boolean(res && res.byteLength > 0);
+  } catch {
+    return false;
+  }
+}
+
 export async function fetchWeatherNext3Capabilities() {
   if (capsPromise) return capsPromise;
 
   capsPromise = (async () => {
+    const store = await getStore();
     const [initArr, expArr] = await Promise.all([
       getArray('init_time'),
       getArray('expected_forecast_length').catch(() => null),
@@ -67,7 +89,18 @@ export async function fetchWeatherNext3Capabilities() {
       expArr ? zarr.get(expArr) : Promise.resolve(null),
     ]);
 
-    const n = initChunk.data.length;
+    let n = initChunk.data.length;
+    // Dynamical.org pre-allocates upcoming 6-hourly init slots before chunks finish ingesting.
+    // Trim any trailing empty init slots (0 ms manifest lookup, 4-byte probe on first populated run).
+    let populatedEnd = n;
+    for (let idx = n - 1; idx >= Math.max(0, n - 8); idx--) {
+      if (await probeChunkPopulated(store, 'wind_u_10m', idx, 0)) {
+        populatedEnd = idx + 1;
+        break;
+      }
+    }
+    n = populatedEnd;
+
     const initTimesMs = new Float64Array(n);
     const expectedHours = new Float32Array(n);
     let maxMs = -Infinity;
@@ -101,9 +134,9 @@ export async function fetchWeatherNext3Capabilities() {
   return capsPromise;
 }
 
-export function resolveWeatherNext3Slot(timeMs, caps) {
+export function resolveWeatherNext3Slots(timeMs, caps, maxCandidates = 6) {
   if (!caps || !caps.initTimesMs || !caps.initTimesMs.length || !Number.isFinite(timeMs)) {
-    return null;
+    return [];
   }
   const { initTimesMs, expectedHours } = caps;
   const n = initTimesMs.length;
@@ -112,7 +145,7 @@ export function resolveWeatherNext3Slot(timeMs, caps) {
 
   let lo = 0;
   let hi = n - 1;
-  if (initTimesMs[0] > targetInitMax) return null;
+  if (initTimesMs[0] > targetInitMax) return [];
 
   while (lo < hi) {
     const mid = (lo + hi + 1) >> 1;
@@ -120,22 +153,27 @@ export function resolveWeatherNext3Slot(timeMs, caps) {
     else hi = mid - 1;
   }
 
-  // Walk backwards at most a few cycles if the chosen init has shorter expected horizon
-  for (let idx = lo; idx >= Math.max(0, lo - 8); idx--) {
+  const out = [];
+  for (let idx = lo; idx >= Math.max(0, lo - 12) && out.length < maxCandidates; idx--) {
     const initMs = initTimesMs[idx];
     const leadHours = Math.round((timeMs - initMs) / HOUR_MS);
     const maxH = expectedHours[idx] || MAX_LEAD_HOURS;
     if (leadHours >= 1 && leadHours <= maxH) {
-      return {
+      out.push({
         initIdx: idx,
         initMs,
         leadIdx: leadHours - 1,
         leadHours,
         validMs: initMs + leadHours * HOUR_MS,
-      };
+      });
     }
   }
-  return null;
+  return out;
+}
+
+export function resolveWeatherNext3Slot(timeMs, caps) {
+  const slots = resolveWeatherNext3Slots(timeMs, caps, 1);
+  return slots.length ? slots[0] : null;
 }
 
 function encodeWindByte(mps) {
@@ -302,15 +340,30 @@ function buildWn3PrecipCloudTexture(precipSlice, mobile) {
 
 export async function loadWeatherNext3WindRaster({ timeMs, caps = null, signal = null } = {}) {
   const resolvedCaps = caps || (await fetchWeatherNext3Capabilities());
-  const slot = resolveWeatherNext3Slot(timeMs, resolvedCaps);
-  if (!slot) throw new Error('Requested timestamp is outside WeatherNext 3 coverage');
+  const candidates = resolveWeatherNext3Slots(timeMs, resolvedCaps, 6);
+  if (!candidates.length) throw new Error('Requested timestamp is outside WeatherNext 3 coverage');
 
   const [uArr, vArr] = await Promise.all([getArray('wind_u_10m'), getArray('wind_v_10m')]);
   const opts = signal ? { signal } : undefined;
-  const [uSlice, vSlice] = await Promise.all([
-    zarr.get(uArr, [slot.initIdx, STAT_MEAN_IDX, slot.leadIdx, null, null], opts),
-    zarr.get(vArr, [slot.initIdx, STAT_MEAN_IDX, slot.leadIdx, null, null], opts),
-  ]);
+
+  let slot = null;
+  let uSlice = null;
+  let vSlice = null;
+  for (const cand of candidates) {
+    const [u, v] = await Promise.all([
+      zarr.get(uArr, [cand.initIdx, STAT_MEAN_IDX, cand.leadIdx, null, null], opts),
+      zarr.get(vArr, [cand.initIdx, STAT_MEAN_IDX, cand.leadIdx, null, null], opts),
+    ]);
+    if (hasFiniteSample(u.data) && hasFiniteSample(v.data)) {
+      slot = cand;
+      uSlice = u;
+      vSlice = v;
+      break;
+    }
+  }
+  if (!slot || !uSlice || !vSlice) {
+    throw new Error('No populated WeatherNext 3 wind forecast available for timestamp');
+  }
 
   const { texture, width, height } = buildWn3WindTexture(uSlice, vSlice, isMobileDevice());
   return {
@@ -341,28 +394,49 @@ export async function loadWeatherNext3PrecipCloudRaster({
   signal = null,
 } = {}) {
   const resolvedCaps = caps || (await fetchWeatherNext3Capabilities());
-  const slot = resolveWeatherNext3Slot(timeMs, resolvedCaps);
-  if (!slot) throw new Error('Requested timestamp is outside WeatherNext 3 coverage');
+  const candidates = resolveWeatherNext3Slots(timeMs, resolvedCaps, 6);
+  if (!candidates.length) throw new Error('Requested timestamp is outside WeatherNext 3 coverage');
 
   const opts = signal ? { signal } : undefined;
+  const [pExpArr, pBaseArr] = await Promise.all([
+    getArray('precipitation_experimental_surface').catch(() => null),
+    getArray('precipitation_surface').catch(() => null),
+  ]);
+
+  let slot = null;
   let precipSlice = null;
   let varName = 'precipitation_experimental_surface';
-  try {
-    const pArr = await getArray(varName);
-    precipSlice = await zarr.get(
-      pArr,
-      [slot.initIdx, STAT_MEAN_IDX, slot.leadIdx, null, null],
-      opts,
-    );
-  } catch (err) {
-    if (err && err.name === 'AbortError') throw err;
-    varName = 'precipitation_surface';
-    const fallbackArr = await getArray(varName);
-    precipSlice = await zarr.get(
-      fallbackArr,
-      [slot.initIdx, STAT_MEAN_IDX, slot.leadIdx, null, null],
-      opts,
-    );
+
+  for (const cand of candidates) {
+    if (pExpArr) {
+      const s = await zarr.get(
+        pExpArr,
+        [cand.initIdx, STAT_MEAN_IDX, cand.leadIdx, null, null],
+        opts,
+      );
+      if (hasFiniteSample(s.data)) {
+        slot = cand;
+        precipSlice = s;
+        varName = 'precipitation_experimental_surface';
+        break;
+      }
+    }
+    if (pBaseArr) {
+      const s = await zarr.get(
+        pBaseArr,
+        [cand.initIdx, STAT_MEAN_IDX, cand.leadIdx, null, null],
+        opts,
+      );
+      if (hasFiniteSample(s.data)) {
+        slot = cand;
+        precipSlice = s;
+        varName = 'precipitation_surface';
+        break;
+      }
+    }
+  }
+  if (!slot || !precipSlice) {
+    throw new Error('No populated WeatherNext 3 precipitation forecast available for timestamp');
   }
 
   const { texture, width, height } = buildWn3PrecipCloudTexture(precipSlice, isMobileDevice());
