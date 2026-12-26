@@ -430,7 +430,7 @@ function renderSeriesCanvas(canvas, series, { activeTimeMs, rangeMode, hoverMs, 
   }
 
   // Bottom time ticks
-  const nXTicks = plotW >= 340 ? 5 : 4;
+  const nXTicks = spanMs <= 5 * DAY_MS ? (plotW >= 260 ? 3 : 2) : plotW >= 340 ? 5 : 4;
   ctx.textBaseline = 'top';
   ctx.fillStyle = '#8b9aa6';
   ctx.font = '9.5px "SFMono-Regular", Consolas, monospace';
@@ -935,7 +935,7 @@ function renderMultiSeriesCanvas(canvas, wlState, { activeTimeMs, rangeMode, hov
   }
 
   // Bottom time ticks
-  const nXTicks = plotW >= 340 ? 5 : 4;
+  const nXTicks = spanMs <= 5 * DAY_MS ? (plotW >= 260 ? 3 : 2) : plotW >= 340 ? 5 : 4;
   ctx.textBaseline = 'top';
   ctx.fillStyle = '#8b9aa6';
   for (let k = 0; k <= nXTicks; k++) {
