@@ -112,6 +112,8 @@ function asTypedArray(u8, dtype) {
   switch (dtype) {
     case '<f8': return new Float64Array(buffer, byteOffset, byteLength / 8);
     case '<f4': return new Float32Array(buffer, byteOffset, byteLength / 4);
+    case '<i8': return new BigInt64Array(buffer, byteOffset, byteLength / 8);
+    case '<u8': return new BigUint64Array(buffer, byteOffset, byteLength / 8);
     case '<i4': return new Int32Array(buffer, byteOffset, byteLength / 4);
     case '<u4': return new Uint32Array(buffer, byteOffset, byteLength / 4);
     case '<i2': return new Int16Array(buffer, byteOffset, byteLength / 2);
@@ -248,7 +250,7 @@ async function fetch1dCoord(storeUrl, name, signal) {
   for (const chunkBytes of rawChunks) {
     const view = asTypedArray(chunkBytes, za.dtype);
     const take = Math.min(view.length, total - off);
-    for (let i = 0; i < take; i++) out[off++] = view[i];
+    for (let i = 0; i < take; i++) out[off++] = Number(view[i]);
   }
   return { values: out, attrs };
 }
@@ -371,6 +373,18 @@ export async function fetchZarrPointSeries({
     if (coords.timesMs[endIdx] > maxTimeMs && endIdx > 0) endIdx -= 1;
   }
 
+  if (endIdx < startIdx) {
+    return {
+      timesMs: new Float64Array(0),
+      values: new Float32Array(0),
+      units: attrs.units || '',
+      longName: attrs.long_name || varName,
+      actualLat,
+      actualLon,
+      dims,
+    };
+  }
+
   const firstChunk = Math.floor(startIdx / ct);
   const lastChunk = Math.floor(endIdx / ct);
   const chunkIndices = [];
@@ -380,7 +394,8 @@ export async function fetchZarrPointSeries({
     chunkIndices.map(async ci => {
       const key = is4D ? `${ci}.${cDepth}.${cLat}.${cLon}` : `${ci}.${cLat}.${cLon}`;
       const res = await fetch(`${storeUrl}/${varName}/${key}`, { signal });
-      if (res.status === 404) return null;
+      // CloudFerro S3 returns 403 (AccessDenied) or 404 for sparse masked or rolled-off chunks
+      if (res.status === 404 || res.status === 403) return null;
       if (!res.ok) throw new Error(`Zarr chunk ${varName}/${key} HTTP ${res.status}`);
       return decodeChunkBytes(await res.arrayBuffer(), za.compressor);
     }),
@@ -410,7 +425,7 @@ export async function fetchZarrPointSeries({
     const localEnd = Math.min(chunkSteps - 1, endIdx - chunkStartT);
 
     for (let s = localStart; s <= localEnd; s++) {
-      const raw = view[s * strideT + ptOffset];
+      const raw = Number(view[s * strideT + ptOffset]);
       const outPos = chunkStartT + s - startIdx;
       const isFill = fillIsNaN
         ? Number.isNaN(raw)

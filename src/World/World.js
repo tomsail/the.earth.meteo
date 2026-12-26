@@ -42,8 +42,10 @@ class World {
     container.appendChild(this.renderer.domElement);
 
     const mobile = isMobileDevice();
+    document.body.classList.toggle('is-mobile', mobile);
     this.stats = !mobile && window.innerWidth > 600 ? new Stats() : null;
     if (this.stats) {
+      this.stats.dom.classList.add('fps-stats');
       this.stats.dom.style.top = '46px';
       this.stats.dom.style.left = '12px';
       container.appendChild(this.stats.dom);
@@ -71,14 +73,16 @@ class World {
       },
     });
 
-    this.zoomControl = new ZoomControl({
-      camera: this.camera,
-      orbitControls: this.orbitControls,
-      globe: this.earth.sphereMesh,
-      onUserInteract: () => {
-        this.userInteracted = true;
-      },
-    });
+    this.zoomControl = mobile
+      ? null
+      : new ZoomControl({
+          camera: this.camera,
+          orbitControls: this.orbitControls,
+          globe: this.earth.sphereMesh,
+          onUserInteract: () => {
+            this.userInteracted = true;
+          },
+        });
 
     this.pointInspector = new PointInspector({
       camera: this.camera,
@@ -99,7 +103,7 @@ class World {
     const [x, y, z] = calcPosFromLatLonRad(lat, lon, clampCameraDistance(dist));
     this.camera.position.set(x, y, z);
     this.orbitControls.tick();
-    this.zoomControl.sync(true);
+    if (this.zoomControl) this.zoomControl.sync(true);
   }
 
   init() {

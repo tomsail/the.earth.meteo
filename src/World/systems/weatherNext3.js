@@ -460,7 +460,7 @@ export async function fetchWeatherNext3WindPointSeries({ lat, lon, signal = null
   const qs = new URLSearchParams({
     latitude: lat.toFixed(3),
     longitude: lon.toFixed(3),
-    hourly: 'wind_speed_10m,wind_speed_10m_p10,wind_speed_10m_p90',
+    hourly: 'wind_speed_10m,wind_speed_10m_p10,wind_speed_10m_p90,wind_direction_10m',
     models: 'google_weathernext3_ensemble_mean',
     wind_speed_unit: 'ms',
     past_days: '3',
@@ -483,16 +483,33 @@ export async function fetchWeatherNext3WindPointSeries({ lat, lon, signal = null
   const hasSpread = Array.isArray(h.wind_speed_10m_p10) && Array.isArray(h.wind_speed_10m_p90);
   const valuesLow = hasSpread ? new Float32Array(n) : null;
   const valuesHigh = hasSpread ? new Float32Array(n) : null;
+  const hasDir = Array.isArray(h.wind_direction_10m);
+  const u = hasDir ? new Float32Array(n) : null;
+  const v = hasDir ? new Float32Array(n) : null;
+  const DEG2RAD = Math.PI / 180;
 
   for (let i = 0; i < n; i++) {
     timesMs[i] = Number(h.time[i]) * 1000;
     const mean = h.wind_speed_10m[i];
-    values[i] = mean == null ? NaN : Number(mean);
+    const spd = mean == null ? NaN : Number(mean);
+    values[i] = spd;
     if (hasSpread) {
       const lo = h.wind_speed_10m_p10[i];
       const hi = h.wind_speed_10m_p90[i];
       valuesLow[i] = lo == null ? NaN : Number(lo);
       valuesHigh[i] = hi == null ? NaN : Number(hi);
+    }
+    if (hasDir) {
+      const deg = h.wind_direction_10m[i];
+      if (deg != null && Number.isFinite(spd) && Number.isFinite(Number(deg))) {
+        const rad = Number(deg) * DEG2RAD;
+        // Meteorological FROM bearing -> downwind vector components (u East, v North)
+        u[i] = -spd * Math.sin(rad);
+        v[i] = -spd * Math.cos(rad);
+      } else {
+        u[i] = NaN;
+        v[i] = NaN;
+      }
     }
   }
 
@@ -501,6 +518,8 @@ export async function fetchWeatherNext3WindPointSeries({ lat, lon, signal = null
     values,
     valuesLow,
     valuesHigh,
+    u,
+    v,
     actualLat: Number.isFinite(data.latitude) ? data.latitude : lat,
     actualLon: Number.isFinite(data.longitude) ? data.longitude : lon,
   };

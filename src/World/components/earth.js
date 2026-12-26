@@ -1212,7 +1212,7 @@ class Earth {
       uniforms: this.tileUniforms,
       renderer: this.renderer,
       params: this.params,
-      statusElement: document.getElementById('tile-status'),
+      statusElement: this.mobile ? null : document.getElementById('tile-status'),
     });
   }
 

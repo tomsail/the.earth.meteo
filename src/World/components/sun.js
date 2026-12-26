@@ -6,9 +6,9 @@ const SUN_CORONA_SIZE = 3200;
 const DEG2RAD = Math.PI / 180;
 const RAD2DEG = 180 / Math.PI;
 
-// Exact USNO / NOAA Astronomical Almanac subsolar (lat, lon) in degrees for any UTC Date (<0.01 deg)
-export function computeSubsolarLatLon(date) {
-  const jd = date.getTime() / 86400000 + 2440587.5;
+// Exact USNO / NOAA Astronomical Almanac subsolar (lat, lon) in degrees for any UTC ms (<0.01 deg)
+export function computeSubsolarLatLonMs(ms) {
+  const jd = ms / 86400000 + 2440587.5;
   const n = jd - 2451545.0; // days since J2000.0 (2000-01-01 12:00:00 UTC)
 
   const L = (((280.460 + 0.9856474 * n) % 360) + 360) % 360;
@@ -22,6 +22,10 @@ export function computeSubsolarLatLon(date) {
   const lon = ((((alpha - gmst) % 360) + 540) % 360) - 180;
 
   return { lat: delta, lon };
+}
+
+export function computeSubsolarLatLon(date) {
+  return computeSubsolarLatLonMs(date.getTime());
 }
 
 function parseQueryTime() {

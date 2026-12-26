@@ -1,8 +1,104 @@
 import { fetchZarrPointSeries, resolveGeoChunkedStoreUrl } from './zarrClient.js';
-import { pickRegionalModel, resolveRegionalDatasetForTime } from './regionalModels.js';
+import {
+  estimateWaterLevelTier,
+  getOverlappingWaterLevelModels,
+  pickRegionalModel,
+  resolveRegionalDatasetForTime,
+  resolveWaterLevelDatasetForTime,
+} from './regionalModels.js';
 import { fetchWeatherNext3WindPointSeries } from './weatherNext3.js';
 
 const PHY_ANFC_DEFAULT_START_MS = Date.UTC(2022, 5, 1);
+
+function hasFiniteValues(arr) {
+  if (!arr || !arr.length) return false;
+  for (let i = 0; i < arr.length; i++) {
+    if (Number.isFinite(arr[i])) return true;
+  }
+  return false;
+}
+
+function trimSeriesRange(timesMs, primary, extras = []) {
+  const n = Math.min(timesMs.length, primary.length);
+  let first = -1;
+  let last = -1;
+  for (let i = 0; i < n; i++) {
+    if (Number.isFinite(primary[i])) {
+      if (first < 0) first = i;
+      last = i;
+    }
+  }
+  if (first < 0) {
+    return {
+      timesMs: timesMs.subarray(0, n),
+      primary: primary.subarray(0, n),
+      extras: extras.map(a => (a ? a.subarray(0, n) : null)),
+    };
+  }
+  const end = last + 1;
+  return {
+    timesMs: timesMs.subarray(first, end),
+    primary: primary.subarray(first, end),
+    extras: extras.map(a => (a ? a.subarray(first, end) : null)),
+  };
+}
+
+async function fetchWavePeriodSecondary({ storeUrl, lat, lon, minTimeMs, maxTimeMs, signal }) {
+  const candidates = [
+    { varName: 'VTPK', shortLabel: 'Tp', label: 'Peak wave period (Tp)', dashed: true, isFallback: false },
+    { varName: 'VTM02', shortLabel: 'Tm02', label: 'Mean wave period (Tm02)', dashed: true, isFallback: true },
+    { varName: 'VTM10', shortLabel: 'Tm10', label: 'Mean wave period (Tm10)', dashed: true, isFallback: true },
+  ];
+
+  for (const cand of candidates) {
+    try {
+      const res = await fetchZarrPointSeries({
+        storeUrl,
+        varName: cand.varName,
+        lat,
+        lon,
+        minTimeMs,
+        maxTimeMs,
+        signal,
+      });
+      if (hasFiniteValues(res.values)) {
+        return {
+          values: res.values,
+          varName: cand.varName,
+          shortLabel: cand.shortLabel,
+          label: cand.label,
+          units: 's',
+          color: '#e879f9',
+          dashed: cand.dashed,
+          isFallback: cand.isFallback,
+        };
+      }
+    } catch (err) {
+      if (err && err.name === 'AbortError') throw err;
+    }
+  }
+  return null;
+}
+
+async function fetchWaveDirection({ storeUrl, lat, lon, minTimeMs, maxTimeMs, signal }) {
+  for (const varName of ['VMDR', 'VPED']) {
+    try {
+      const res = await fetchZarrPointSeries({
+        storeUrl,
+        varName,
+        lat,
+        lon,
+        minTimeMs,
+        maxTimeMs,
+        signal,
+      });
+      if (hasFiniteValues(res.values)) return res.values;
+    } catch (err) {
+      if (err && err.name === 'AbortError') throw err;
+    }
+  }
+  return null;
+}
 
 const GLOBAL_STORES = {
   wave_anfc: {
@@ -94,20 +190,71 @@ export const TIMESERIES_LAYERS = [
       };
     },
     async fetchSeries({ storeUrl, lat, lon, minTimeMs, maxTimeMs, signal }) {
-      const res = await fetchZarrPointSeries({
-        storeUrl,
-        varName: 'VHM0',
-        lat,
-        lon,
-        minTimeMs,
-        maxTimeMs,
-        signal,
-      });
+      const [hm0Res, secRes, dirDeg] = await Promise.all([
+        fetchZarrPointSeries({
+          storeUrl,
+          varName: 'VHM0',
+          lat,
+          lon,
+          minTimeMs,
+          maxTimeMs,
+          signal,
+        }),
+        fetchWavePeriodSecondary({
+          storeUrl,
+          lat,
+          lon,
+          minTimeMs,
+          maxTimeMs,
+          signal,
+        }),
+        fetchWaveDirection({
+          storeUrl,
+          lat,
+          lon,
+          minTimeMs,
+          maxTimeMs,
+          signal,
+        }),
+      ]);
+      const n = hm0Res.values.length;
+      const secVals = secRes && secRes.values.length >= n ? secRes.values : null;
+      let u = null;
+      let v = null;
+      if (dirDeg && dirDeg.length >= n) {
+        u = new Float32Array(n);
+        v = new Float32Array(n);
+        const DEG2RAD = Math.PI / 180;
+        for (let i = 0; i < n; i++) {
+          const deg = dirDeg[i];
+          const hm0 = hm0Res.values[i];
+          if (Number.isFinite(deg) && Number.isFinite(hm0)) {
+            const rad = deg * DEG2RAD;
+            // VMDR/VPED is meteorological coming-FROM bearing -> propagation-TO vector weighted by Hm0
+            const w = Math.max(hm0, 0.05);
+            u[i] = -w * Math.sin(rad);
+            v[i] = -w * Math.cos(rad);
+          } else {
+            u[i] = NaN;
+            v[i] = NaN;
+          }
+        }
+      }
+      const trimmed = trimSeriesRange(hm0Res.timesMs, hm0Res.values, [secVals, u, v]);
       return {
-        timesMs: res.timesMs,
-        values: res.values,
-        actualLat: res.actualLat,
-        actualLon: res.actualLon,
+        timesMs: trimmed.timesMs,
+        values: trimmed.primary,
+        secondary:
+          secRes && trimmed.extras[0]
+            ? {
+                ...secRes,
+                values: trimmed.extras[0],
+              }
+            : null,
+        u: trimmed.extras[1],
+        v: trimmed.extras[2],
+        actualLat: hm0Res.actualLat,
+        actualLon: hm0Res.actualLon,
       };
     },
   },
@@ -244,14 +391,19 @@ export const TIMESERIES_LAYERS = [
       ]);
       const n = Math.min(uRes.values.length, vRes.values.length);
       const speed = new Float32Array(n);
+      const u = uRes.values.subarray(0, n);
+      const v = vRes.values.subarray(0, n);
       for (let i = 0; i < n; i++) {
-        const u = uRes.values[i];
-        const v = vRes.values[i];
-        speed[i] = Number.isFinite(u) && Number.isFinite(v) ? Math.hypot(u, v) : NaN;
+        const ui = u[i];
+        const vi = v[i];
+        speed[i] = Number.isFinite(ui) && Number.isFinite(vi) ? Math.hypot(ui, vi) : NaN;
       }
+      const trimmed = trimSeriesRange(uRes.timesMs.subarray(0, n), speed, [u, v]);
       return {
-        timesMs: uRes.timesMs.subarray(0, n),
-        values: speed,
+        timesMs: trimmed.timesMs,
+        values: trimmed.primary,
+        u: trimmed.extras[0],
+        v: trimmed.extras[1],
         actualLat: uRes.actualLat,
         actualLon: uRes.actualLon,
       };
@@ -259,7 +411,17 @@ export const TIMESERIES_LAYERS = [
   },
 ];
 
-const MAX_SERIES_CACHE = 16;
+export const WATER_LEVEL_LAYER = {
+  id: 'water_level',
+  multiModel: true,
+  label: 'Water level (WL)',
+  shortLabel: 'WL',
+  units: 'm',
+  color: '#9ac7e8',
+  fillColor: 'rgba(154, 199, 232, 0.12)',
+};
+
+const MAX_SERIES_CACHE = 40;
 const seriesCache = new Map();
 
 function computeStats(values) {
@@ -280,7 +442,14 @@ function computeStats(values) {
   return { count, min, max, mean: sum / count };
 }
 
-export function getActiveTimeseriesPlan(params, earth, timeMs, lat = null, lon = null) {
+export function getActiveTimeseriesPlan(
+  params,
+  earth,
+  timeMs,
+  lat = null,
+  lon = null,
+  { includeWaterLevel = false } = {},
+) {
   const visDeg = Number.isFinite(earth.cameraVisDeg) ? earth.cameraVisDeg : 90;
   // Promote regional model ONLY when zoomed in sufficiently AND the tapped point is inside that basin
   const pointRegion =
@@ -290,6 +459,17 @@ export function getActiveTimeseriesPlan(params, earth, timeMs, lat = null, lon =
 
   const plan = [];
   for (const layer of TIMESERIES_LAYERS) {
+    if (layer.id === 'wind_speed' && includeWaterLevel && Number.isFinite(lat) && Number.isFinite(lon)) {
+      const models = getOverlappingWaterLevelModels(lat, lon);
+      if (models.length) {
+        plan.push({
+          layer: WATER_LEVEL_LAYER,
+          multiModel: true,
+          models,
+          timeMs,
+        });
+      }
+    }
     if (!layer.isActive(params, earth)) continue;
     const globalSpec = layer.resolveGlobalStore(timeMs, earth);
     const region = layer.regionalKind && pointRegion && pointRegion[layer.regionalKind] ? pointRegion : null;
@@ -305,18 +485,36 @@ export function getActiveTimeseriesPlan(params, earth, timeMs, lat = null, lon =
 
 export function planSignature(plan) {
   return plan
-    .map(p => `${p.layer.id}:${p.region ? p.region.id : 'glo'}:${p.store.datasetId}`)
+    .map(p => {
+      if (p.multiModel) {
+        const sig = p.models.map(m => `${m.id}-${estimateWaterLevelTier(m, p.timeMs)}`).join(',');
+        return `${p.layer.id}:${sig}`;
+      }
+      return `${p.layer.id}:${p.region ? p.region.id : 'glo'}:${p.store.datasetId}`;
+    })
     .join('|');
+}
+
+function cacheGet(key) {
+  if (!seriesCache.has(key)) return null;
+  const hit = seriesCache.get(key);
+  seriesCache.delete(key);
+  seriesCache.set(key, hit);
+  return hit;
+}
+
+function cacheSet(key, value) {
+  if (seriesCache.has(key)) seriesCache.delete(key);
+  seriesCache.set(key, value);
+  while (seriesCache.size > MAX_SERIES_CACHE) {
+    seriesCache.delete(seriesCache.keys().next().value);
+  }
 }
 
 async function fetchFromStore({ layer, store, minTimeMs, maxTimeMs, lat, lon, signal }) {
   const cacheKey = `${layer.id}:${store.datasetId}:${lat.toFixed(2)},${lon.toFixed(2)}`;
-  if (seriesCache.has(cacheKey)) {
-    const hit = seriesCache.get(cacheKey);
-    seriesCache.delete(cacheKey);
-    seriesCache.set(cacheKey, hit);
-    return hit;
-  }
+  const hit = cacheGet(cacheKey);
+  if (hit) return hit;
 
   const storeUrl =
     store.provider === 'weathernext3'
@@ -340,16 +538,87 @@ async function fetchFromStore({ layer, store, minTimeMs, maxTimeMs, lat, lon, si
     values: raw.values,
     valuesLow: raw.valuesLow || null,
     valuesHigh: raw.valuesHigh || null,
+    secondary: raw.secondary || null,
+    u: raw.u || null,
+    v: raw.v || null,
     actualLat: raw.actualLat,
     actualLon: raw.actualLon,
     stats,
   };
 
-  seriesCache.set(cacheKey, result);
-  while (seriesCache.size > MAX_SERIES_CACHE) {
-    seriesCache.delete(seriesCache.keys().next().value);
-  }
+  cacheSet(cacheKey, result);
   return result;
+}
+
+async function fetchSingleWaterLevelModel({ model, timeMs, lat, lon, signal }) {
+  const resolved = await resolveWaterLevelDatasetForTime(model, timeMs);
+  if (!resolved) return null;
+  const { spec, tier, tierName, bounds } = resolved;
+  const cacheKey = `wl:${model.id}:${spec.datasetId}:${lat.toFixed(2)},${lon.toFixed(2)}`;
+  const hit = cacheGet(cacheKey);
+  if (hit) return hit;
+
+  const storeUrl = await resolveGeoChunkedStoreUrl(
+    spec.productId,
+    spec.datasetId,
+    spec.zarrFallback,
+  );
+  const raw = await fetchZarrPointSeries({
+    storeUrl,
+    varName: spec.varName,
+    lat,
+    lon,
+    minTimeMs: bounds?.minMs ?? null,
+    maxTimeMs: bounds?.maxMs ?? null,
+    signal,
+  });
+
+  const trimmed = trimSeriesRange(raw.timesMs, raw.values);
+  const stats = computeStats(trimmed.primary);
+  const result = {
+    modelId: model.id,
+    shortName: model.shortName,
+    name: model.name,
+    color: model.color,
+    resolution: spec.resolution,
+    varName: spec.varName,
+    tier,
+    tierName,
+    productId: spec.productId,
+    datasetId: spec.datasetId,
+    timesMs: trimmed.timesMs,
+    values: trimmed.primary,
+    actualLat: raw.actualLat,
+    actualLon: raw.actualLon,
+    stats,
+  };
+
+  cacheSet(cacheKey, result);
+  return result;
+}
+
+export async function fetchWaterLevelModelsForPoint({
+  models,
+  timeMs,
+  lat,
+  lon,
+  signal,
+  onModelUpdate = null,
+}) {
+  const results = new Array(models.length).fill(null);
+  await Promise.all(
+    models.map(async (model, idx) => {
+      try {
+        const res = await fetchSingleWaterLevelModel({ model, timeMs, lat, lon, signal });
+        results[idx] = res;
+        if (onModelUpdate) onModelUpdate({ model, result: res, error: null });
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+        if (onModelUpdate) onModelUpdate({ model, result: null, error: err });
+      }
+    }),
+  );
+  return results.filter(r => r && r.stats.count > 0);
 }
 
 export async function fetchPointTimeseriesForLayer({

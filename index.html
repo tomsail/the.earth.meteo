@@ -12,6 +12,7 @@
   font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
   background: #05080c;
   color: #f2f5f7;
+  --ts-panel-w: clamp(396px, 31vw, 480px);
 }
 
 * {
@@ -385,7 +386,7 @@ a:focus-visible {
 }
 
 #ts-ranges button {
-  padding: 2px 6px;
+  padding: 2px 5px;
   border: 1px solid transparent;
   border-radius: 2px;
   background: transparent;
@@ -481,6 +482,8 @@ a:focus-visible {
   color: #a9b8c4;
   font-size: 8.5px;
   letter-spacing: 0.05em;
+  white-space: nowrap;
+  flex: none;
 }
 
 .ts-val {
@@ -489,10 +492,209 @@ a:focus-visible {
   white-space: nowrap;
 }
 
+.ts-val-muted {
+  color: #8b9aa6;
+  font-weight: 400;
+}
+
+.ts-sec-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 9.5px;
+  white-space: nowrap;
+}
+
+.ts-sec-badge[hidden] {
+  display: none;
+}
+
+.ts-sec-swatch {
+  display: inline-block;
+  width: 12px;
+  height: 0;
+  border-top: 1.5px solid #e879f9;
+}
+
+.ts-sec-swatch.is-dashed {
+  border-top-style: dashed;
+}
+
+.ts-wl-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ts-wl-time {
+  font-size: 9.5px;
+  color: #93a3b0;
+  white-space: nowrap;
+}
+
+.ts-chip-toggle {
+  padding: 1px 6px;
+  border: 1px solid rgb(255 255 255 / 16%);
+  border-radius: 2px;
+  background: rgb(255 255 255 / 4%);
+  color: #a9b8c4;
+  font: inherit;
+  font-size: 9.5px;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.ts-chip-toggle:hover,
+.ts-chip-toggle:focus-visible {
+  border-color: rgb(154 199 232 / 55%);
+  color: #f2f5f7;
+  outline: none;
+}
+
+.ts-chip-toggle.is-active {
+  border-color: rgb(154 199 232 / 65%);
+  background: rgb(154 199 232 / 20%);
+  color: #e4f3ff;
+}
+
+.ts-wl-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 1px;
+}
+
+.ts-wl-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px;
+  border: 1px solid rgb(255 255 255 / 13%);
+  border-radius: 3px;
+  background: rgb(255 255 255 / 4%);
+  color: #d4dce2;
+  font: inherit;
+  font-size: 9.5px;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: opacity 120ms ease, border-color 120ms ease, background 120ms ease;
+}
+
+.ts-wl-pill:hover,
+.ts-wl-pill:focus-visible {
+  border-color: rgb(154 199 232 / 50%);
+  background: rgb(255 255 255 / 9%);
+  outline: none;
+}
+
+.ts-wl-pill.is-off {
+  opacity: 0.36;
+  border-style: dashed;
+}
+
+.ts-wl-pill.is-pending {
+  opacity: 0.6;
+  cursor: default;
+  animation: pulse 1s ease-in-out infinite alternate;
+}
+
+.ts-wl-name {
+  color: #b9c5cf;
+}
+
+.ts-wl-val {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 .ts-canvas-wrap {
   position: relative;
   width: 100%;
   height: 112px;
+}
+
+#ts-popup.ts-desktop-dock {
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: var(--ts-panel-w);
+  max-width: var(--ts-panel-w);
+  height: 100dvh;
+  max-height: 100dvh;
+  border: 0;
+  border-right: 1px solid rgb(154 199 232 / 30%);
+  border-radius: 0;
+  background: rgb(5 8 12 / 92%);
+  backdrop-filter: blur(12px);
+  box-shadow: 10px 0 34px rgb(0 0 0 / 55%);
+}
+
+#ts-popup.ts-desktop-dock #ts-header {
+  padding: 10px 12px 10px 14px;
+  cursor: default;
+}
+
+#ts-popup.ts-desktop-dock #ts-header:active {
+  cursor: default;
+}
+
+#ts-popup.ts-desktop-dock #ts-body {
+  flex: 1;
+  gap: 11px;
+  padding: 10px 14px 10px;
+}
+
+#ts-popup.ts-desktop-dock .ts-panel {
+  gap: 5px;
+  padding-bottom: 10px;
+}
+
+#ts-popup.ts-desktop-dock .ts-panel:last-child {
+  padding-bottom: 0;
+}
+
+#ts-popup.ts-desktop-dock .ts-canvas-wrap {
+  height: clamp(132px, 21vh, 182px);
+}
+
+#ts-popup.ts-desktop-dock #ts-footer {
+  padding: 7px 14px 9px;
+}
+
+#info,
+#tile-status,
+#bottom-dock,
+#about-open,
+.fps-stats {
+  transition: left 180ms ease;
+}
+
+body.ts-desktop-open #about-open {
+  left: calc(var(--ts-panel-w) + 12px);
+}
+
+body.ts-desktop-open .fps-stats {
+  left: calc(var(--ts-panel-w) + 12px) !important;
+}
+
+body.ts-desktop-open #tile-status {
+  left: calc(var(--ts-panel-w) + 12px);
+  max-width: calc(100vw - var(--ts-panel-w) - 24px);
+}
+
+body.ts-desktop-open #info {
+  left: var(--ts-panel-w);
+  right: 274px;
+}
+
+body.ts-desktop-open #bottom-dock {
+  left: var(--ts-panel-w);
+}
+
+@media (max-width: 1360px) {
+  body.ts-desktop-open #bottom-dock {
+    bottom: calc(44px + env(safe-area-inset-bottom));
+  }
 }
 
 .ts-canvas {
@@ -1050,6 +1252,15 @@ a:focus-visible {
   to { opacity: 0.25; }
 }
 
+body.is-mobile #zoom-control,
+body.is-mobile #tile-status:not([data-state="error"]) {
+  display: none;
+}
+
+body.is-mobile #bottom-dock {
+  bottom: max(10px, env(safe-area-inset-bottom));
+}
+
 @media (max-width: 1020px) {
   #info {
     padding-top: calc(32px + env(safe-area-inset-top));
@@ -1068,6 +1279,15 @@ a:focus-visible {
     font-size: 10.5px;
   }
 
+  #zoom-control,
+  #tile-status:not([data-state="error"]) {
+    display: none;
+  }
+
+  #bottom-dock {
+    bottom: max(10px, env(safe-area-inset-bottom));
+  }
+
   .time-arrow {
     min-width: 34px;
     height: 34px;
@@ -1081,28 +1301,6 @@ a:focus-visible {
 
   .cal-day {
     height: 32px;
-  }
-
-  #zoom-control {
-    right: max(8px, env(safe-area-inset-right));
-    bottom: max(8px, env(safe-area-inset-bottom));
-    padding: 3px;
-  }
-
-  .zoom-btn {
-    width: 32px;
-    height: 30px;
-    font-size: 17px;
-  }
-
-  #zoom-track {
-    width: 30px;
-    height: 92px;
-  }
-
-  #zoom-thumb {
-    width: 15px;
-    height: 15px;
   }
 }
 
@@ -1206,16 +1404,35 @@ a:focus-visible {
   }
 
   #ts-popup {
-    max-height: calc(100dvh - 208px);
+    max-height: calc(100dvh - 172px);
   }
 
-  #zoom-control {
-    right: max(8px, env(safe-area-inset-right));
-    bottom: calc(130px + env(safe-area-inset-bottom));
+  #ts-header {
+    gap: 4px;
+    padding: 6px 6px 6px 8px;
+  }
+
+  #ts-coords {
+    font-size: 9.5px;
+  }
+
+  #ts-ranges {
+    gap: 1px;
+  }
+
+  #ts-ranges button {
+    padding: 2px 3.5px;
+    font-size: 8.5px;
+  }
+
+  #ts-collapse,
+  #ts-close {
+    width: 22px;
+    height: 22px;
   }
 
   #bottom-dock {
-    bottom: calc(44px + env(safe-area-inset-bottom));
+    bottom: max(10px, env(safe-area-inset-bottom));
     padding: 0 max(8px, env(safe-area-inset-right)) 0 max(8px, env(safe-area-inset-left));
     gap: 5px;
   }
@@ -1314,8 +1531,17 @@ a:focus-visible {
 
 @media (prefers-reduced-motion: reduce) {
   #tile-status[data-state="loading"]::before,
-  #time-bar[data-loading="true"] #time-trigger::after {
+  #time-bar[data-loading="true"] #time-trigger::after,
+  .ts-wl-pill.is-pending {
     animation: none;
+  }
+
+  #info,
+  #tile-status,
+  #bottom-dock,
+  #about-open,
+  .fps-stats {
+    transition: none;
   }
 }
 
@@ -1381,6 +1607,8 @@ a:focus-visible {
           <button type="button" data-range="1y">1Y</button>
           <button type="button" data-range="30d">30D</button>
           <button type="button" data-range="7d">±7D</button>
+          <button type="button" data-range="3d">±3D</button>
+          <button type="button" data-range="1d">±1D</button>
         </div>
         <button id="ts-collapse" type="button" aria-label="Minimize chart (keep point on map)" title="Minimize chart (keep point on map)">−</button>
         <button id="ts-close" type="button" aria-label="Clear point and close" title="Clear point and close">×</button>
@@ -1470,7 +1698,7 @@ a:focus-visible {
         <li><strong>Wind streamlines</strong>: GPU ping-pong FBO RK2 tangent-plane advection with a 5-band zoom-adaptive particle pyramid locked to the globe surface.</li>
         <li><strong>Interchangeable ocean layers (with Wind always on top)</strong>: switch seamlessly between <strong>Waves</strong> (GPU-advected wave-crest fronts + <code>Hm0</code>), <strong>Temperature (SST, <code>thetao</code>)</strong>, and <strong>Salinity (SSS, <code>so</code>)</strong> directly from Copernicus Marine <code>GLOBAL_ANALYSISFORECAST_PHY_001_024</code> / <code>GLOBAL_MULTIYEAR_PHY_001_030</code> (GLORYS12) and <code>GLOBAL_ANALYSISFORECAST_WAV_001_027</code> / <code>GLOBAL_MULTIYEAR_WAV_001_032</code>.</li>
         <li><strong>Zoom-gated regional high-resolution nesting</strong>: zooming into European/Arctic basins automatically promotes Copernicus Marine regional models over Global for shaders, wave-crest particles, and Zarr point time series — <strong>Black Sea (2.5 km)</strong>, <strong>NW Shelf (1.5 km)</strong>, <strong>Baltic (2 km)</strong>, <strong>IBI (2.7 km)</strong>, <strong>Mediterranean (4.2 km)</strong>, and <strong>Arctic (3–6 km)</strong> (both ANFC and regional MY reanalyses), plus native 0.125° wind tiles.</li>
-        <li><strong>Point time series</strong>: tap or click anywhere on the globe to pin a high-contrast target reticle linked by a slim leader line to a draggable time-series card — full CMEMS ARCO Zarr archive for Waves/SST/SSS/NRT Wind, plus live 15-day hourly <strong>WeatherNext 3</strong> ensemble-mean wind forecast (with <code>p10–p90</code> spread band via <a href="https://open-meteo.com/en/docs/google-weathernext3-api" target="_blank" rel="noopener">Open-Meteo</a>) in Forecast mode. Minimize with <code>−</code> to keep the pin marked on the map.</li>
+        <li><strong>Point time series</strong>: tap or click anywhere on the globe to pin a high-contrast target reticle linked by a slim leader line to detailed time series — docked in a full-height left panel on desktop (with dual-axis Waves <code>Hm0</code> + dashed peak period <code>Tp</code> or mean period <code>Tm02</code> + propagation arrows, multi-model superposed Water Level <code>WL</code> across all overlapping regional &amp; global CMEMS models, and 10 m Wind with downwind vector arrows along the curve + <code>p10–p90</code> WeatherNext 3 spread in Forecast mode) and a compact floating card on mobile (with dashed <code>Tp</code>, wave directions, and wind direction arrows). Minimize with <code>−</code> to keep the pin marked on the map.</li>
         <li><strong>Time navigation</strong>: opens at your current system UTC hour; use <code>‹</code> / <code>›</code> buttons (tap or press-and-hold) or keyboard <code>←</code> / <code>→</code> to step by 1 hour (<code>Shift+←/→</code> for ±1 day, <code>End</code> / <code>Now</code> to jump back to current time), or click the date to open the UTC calendar and hour slider.</li>
         <li><strong>Zoom slider</strong>: use the left vertical zoom rail (drag thumb, tap <code>+</code>/<code>−</code>, or press <code>+</code>/<code>−</code>) — clamped cleanly above the Earth surface and wind/wave shells at maximum Esri imagery resolution.</li>
         <li><strong>WeatherNext 3 AI Forecast (+15 days, 0.1° hourly)</strong>: stepping into Forecast (<code>FC</code>) mode seamlessly continues global 10 m wind streamlines across oceans &amp; continents and switches the 3D cloud deck to live georeferenced <strong>Google DeepMind WeatherNext 3</strong> precipitation-proxy storm clouds streamed directly from Icechunk/Zarr via <a href="https://dynamical.org/catalog/google-weathernext3-forecast-15-day-0-1-degree-virtual/" target="_blank" rel="noopener">dynamical.org</a>.</li>

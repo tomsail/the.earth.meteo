@@ -458,6 +458,20 @@ function parseBoundsFromXml(xml, varName, stepMs) {
     }
   }
 
+  if (!defaultStr && values.length === 0) {
+    const dimMatch = xml.match(
+      /<ows:Identifier>time<\/ows:Identifier>[\s\S]*?<\/Dimension>/i,
+    );
+    if (dimMatch) {
+      const block = dimMatch[0];
+      const defMatch = block.match(/<Default>([^<]+)<\/Default>/i);
+      if (defMatch) defaultStr = defMatch[1].trim();
+      for (const m of block.matchAll(/<Value>([^<]+)<\/Value>/gi)) {
+        values.push(m[1].trim());
+      }
+    }
+  }
+
   let minMs = Infinity;
   let maxMs = -Infinity;
   for (const val of values) {
@@ -545,4 +559,260 @@ export async function resolveRegionalDatasetForTime(region, layerKind, timeMs) {
 
   // Out of regional time coverage (e.g., forecast beyond regional horizon) -> fall back to Global
   return null;
+}
+
+// Full-extent Water Level (zos / sla) model catalog for multi-model superposition at any point.
+// Uses each product's real geographic coverage so overlapping regional + global models can be compared directly.
+export const WATER_LEVEL_MODELS = [
+  {
+    id: 'nws',
+    shortName: 'NWS',
+    name: 'NW European Shelf',
+    color: '#4ade80',
+    bbox: [-16.0, 46.0, 13.0, 62.75],
+    anfc: {
+      productId: 'NWSHELF_ANALYSISFORECAST_PHY_004_013',
+      datasetId: 'cmems_mod_nws_phy-ssh_anfc_1.5km-2D_PT1H-i_202511',
+      varName: 'zos',
+      stepMs: HOUR_MS,
+      resolution: '1.5 km',
+      defaultStartMs: Date.UTC(2024, 7, 4),
+      zarrFallback:
+        'https://s3.waw3-1.cloudferro.com/mdl-arco-geo-041/arco/NWSHELF_ANALYSISFORECAST_PHY_004_013/cmems_mod_nws_phy-ssh_anfc_1.5km-2D_PT1H-i_202511/geoChunked.zarr',
+    },
+    my: {
+      productId: 'NWSHELF_MULTIYEAR_PHY_004_009',
+      datasetId: 'cmems_mod_nws_phy-ssh_my_7km-2D_PT1H-i_202112',
+      varName: 'zos',
+      stepMs: HOUR_MS,
+      resolution: '7 km',
+      zarrFallback:
+        'https://s3.waw3-1.cloudferro.com/mdl-arco-geo-041/arco/NWSHELF_MULTIYEAR_PHY_004_009/cmems_mod_nws_phy-ssh_my_7km-2D_PT1H-i_202112/geoChunked.zarr',
+    },
+  },
+  {
+    id: 'ibi',
+    shortName: 'IBI',
+    name: 'Iberia–Biscay–Ireland',
+    color: '#fb923c',
+    bbox: [-19.08, 26.16, 5.09, 56.09],
+    anfc: {
+      productId: 'IBI_ANALYSISFORECAST_PHY_005_001',
+      datasetId: 'cmems_mod_ibi_phy_anfc_0.027deg-2D_PT1H-m_202411',
+      varName: 'zos',
+      stepMs: HOUR_MS,
+      resolution: '2.7 km',
+      defaultStartMs: Date.UTC(2024, 9, 18),
+      zarrFallback:
+        'https://s3.waw3-1.cloudferro.com/mdl-arco-geo-032/arco/IBI_ANALYSISFORECAST_PHY_005_001/cmems_mod_ibi_phy_anfc_0.027deg-2D_PT1H-m_202411/geoChunked.zarr',
+    },
+    my: {
+      productId: 'IBI_MULTIYEAR_PHY_005_002',
+      datasetId: 'cmems_mod_ibi_phy-ssh_my_0.027deg_PT1H-m_202511',
+      varName: 'zos',
+      stepMs: HOUR_MS,
+      resolution: '2.7 km',
+      zarrFallback:
+        'https://s3.waw3-1.cloudferro.com/mdl-arco-geo-032/arco/IBI_MULTIYEAR_PHY_005_002/cmems_mod_ibi_phy-ssh_my_0.027deg_PT1H-m_202511/geoChunked.zarr',
+    },
+  },
+  {
+    id: 'bal',
+    shortName: 'BAL',
+    name: 'Baltic Sea',
+    color: '#facc15',
+    bbox: [9.04, 53.0, 30.21, 65.9],
+    anfc: {
+      productId: 'BALTICSEA_ANALYSISFORECAST_PHY_003_006',
+      datasetId: 'cmems_mod_bal_phy_anfc_PT1H-i_202611',
+      varName: 'sla',
+      stepMs: HOUR_MS,
+      resolution: '2 km',
+      defaultStartMs: Date.UTC(2024, 10, 2),
+      zarrFallback:
+        'https://s3.waw3-1.cloudferro.com/mdl-arco-geo-002/arco/BALTICSEA_ANALYSISFORECAST_PHY_003_006/cmems_mod_bal_phy_anfc_PT1H-i_202611/geoChunked.zarr',
+    },
+    my: {
+      productId: 'BALTICSEA_MULTIYEAR_PHY_003_011',
+      datasetId: 'cmems_mod_bal_phy_my_P1D-m_202303',
+      varName: 'sla',
+      stepMs: DAY_MS,
+      resolution: '2 km',
+      zarrFallback:
+        'https://s3.waw3-1.cloudferro.com/mdl-arco-geo-002/arco/BALTICSEA_MULTIYEAR_PHY_003_011/cmems_mod_bal_phy_my_P1D-m_202303/geoChunked.zarr',
+    },
+  },
+  {
+    id: 'med',
+    shortName: 'MED',
+    name: 'Mediterranean Sea',
+    color: '#60a5fa',
+    bbox: [-17.3, 30.18, 36.3, 45.98],
+    anfc: {
+      productId: 'MEDSEA_ANALYSISFORECAST_PHY_006_013',
+      datasetId: 'cmems_mod_med_phy-ssh_anfc_4.2km-2D_PT1H-m_202611',
+      varName: 'zos',
+      stepMs: HOUR_MS,
+      resolution: '4.2 km',
+      defaultStartMs: Date.UTC(2024, 10, 1),
+      zarrFallback:
+        'https://s3.waw3-1.cloudferro.com/mdl-arco-geo-033/arco/MEDSEA_ANALYSISFORECAST_PHY_006_013/cmems_mod_med_phy-ssh_anfc_4.2km-2D_PT1H-m_202611/geoChunked.zarr',
+    },
+    my: {
+      productId: 'MEDSEA_MULTIYEAR_PHY_006_004',
+      datasetId: 'cmems_mod_med_phy-ssh_my_4.2km_PT1H-m_202511',
+      varName: 'zos',
+      stepMs: HOUR_MS,
+      resolution: '4.2 km',
+      zarrFallback:
+        'https://s3.waw3-1.cloudferro.com/mdl-arco-geo-035/arco/MEDSEA_MULTIYEAR_PHY_006_004/cmems_mod_med_phy-ssh_my_4.2km_PT1H-m_202511/geoChunked.zarr',
+    },
+  },
+  {
+    id: 'blk',
+    shortName: 'BLK',
+    name: 'Black Sea',
+    color: '#f87171',
+    bbox: [27.25, 40.5, 42.0, 47.33],
+    anfc: {
+      productId: 'BLKSEA_ANALYSISFORECAST_PHY_007_001',
+      datasetId: 'cmems_mod_blk_phy-ssh_anfc_2.5km_PT1H-m_202611',
+      varName: 'zos',
+      stepMs: HOUR_MS,
+      resolution: '2.5 km',
+      defaultStartMs: Date.UTC(2024, 10, 1),
+      zarrFallback:
+        'https://s3.waw3-1.cloudferro.com/mdl-arco-geo-004/arco/BLKSEA_ANALYSISFORECAST_PHY_007_001/cmems_mod_blk_phy-ssh_anfc_2.5km_PT1H-m_202611/geoChunked.zarr',
+    },
+    my: {
+      productId: 'BLKSEA_MULTIYEAR_PHY_007_004',
+      datasetId: 'cmems_mod_blk_phy-ssh_my_2.5km_P1D-m_202411',
+      varName: 'zos',
+      stepMs: DAY_MS,
+      resolution: '2.5 km',
+      zarrFallback:
+        'https://s3.waw3-1.cloudferro.com/mdl-arco-geo-005/arco/BLKSEA_MULTIYEAR_PHY_007_004/cmems_mod_blk_phy-ssh_my_2.5km_P1D-m_202411/geoChunked.zarr',
+    },
+  },
+  {
+    id: 'arc',
+    shortName: 'ARC',
+    name: 'Arctic / North Atlantic',
+    color: '#22d3ee',
+    bbox: [-180.0, 45.0, 180.0, 90.0],
+    // TOPAZ6 polar grid covers all longitudes >= 62°N plus the North Atlantic sector down to 45°N
+    contains: (lat, lon) => lat >= 62.0 || (lat >= 45.0 && lon >= -75.0 && lon <= 45.0),
+    anfc: {
+      productId: 'ARCTIC_ANALYSISFORECAST_PHY_TIDE_002_015',
+      datasetId: 'cmems_mod_arc_phy_anfc_3km-tide_PT1H-i_202611--ext--lowResolution',
+      varName: 'zos',
+      stepMs: HOUR_MS,
+      resolution: '3 km',
+      defaultStartMs: Date.UTC(2024, 6, 1),
+      zarrFallback:
+        'https://s3.waw3-1.cloudferro.com/mdl-arco-geo-080/arco/ARCTIC_ANALYSISFORECAST_PHY_TIDE_002_015/cmems_mod_arc_phy_anfc_3km-tide_PT1H-i_202611--ext--lowResolution/geoChunked.zarr',
+    },
+    anfcAlt: {
+      productId: 'ARCTIC_ANALYSISFORECAST_PHY_002_001',
+      datasetId: 'cmems_mod_arc_phy_anfc_6km_detided_PT1H-i_202311',
+      varName: 'zos',
+      stepMs: HOUR_MS,
+      resolution: '6 km',
+      defaultStartMs: Date.UTC(2021, 6, 5),
+      zarrFallback:
+        'https://s3.waw3-1.cloudferro.com/mdl-arco-geo-008/arco/ARCTIC_ANALYSISFORECAST_PHY_002_001/cmems_mod_arc_phy_anfc_6km_detided_PT1H-i_202311/geoChunked.zarr',
+    },
+    my: {
+      productId: 'ARCTIC_MULTIYEAR_PHY_002_003',
+      datasetId: 'cmems_mod_arc_phy_my_topaz4_P1D-m_202506',
+      varName: 'zos',
+      stepMs: DAY_MS,
+      resolution: '12.5 km',
+      zarrFallback:
+        'https://s3.waw3-1.cloudferro.com/mdl-arco-geo-001/arco/ARCTIC_MULTIYEAR_PHY_002_003/cmems_mod_arc_phy_my_topaz4_P1D-m_202506/geoChunked.zarr',
+    },
+  },
+  {
+    id: 'glo',
+    shortName: 'GLO',
+    name: 'Global Physics',
+    color: '#e2e8f0',
+    bbox: [-180.0, -80.0, 180.0, 90.0],
+    anfc: {
+      productId: 'GLOBAL_ANALYSISFORECAST_PHY_001_024',
+      datasetId: 'cmems_mod_glo_phy_anfc_0.083deg_PT1H-m_202406',
+      varName: 'zos',
+      stepMs: HOUR_MS,
+      resolution: '1/12°',
+      defaultStartMs: Date.UTC(2022, 5, 1),
+      zarrFallback:
+        'https://s3.waw3-1.cloudferro.com/mdl-arco-geo-014/arco/GLOBAL_ANALYSISFORECAST_PHY_001_024/cmems_mod_glo_phy_anfc_0.083deg_PT1H-m_202406/geoChunked.zarr',
+    },
+    my: {
+      productId: 'GLOBAL_MULTIYEAR_PHY_001_030',
+      datasetId: 'cmems_mod_glo_phy_my_0.083deg_P1D-m_202311',
+      varName: 'zos',
+      stepMs: DAY_MS,
+      resolution: '1/12°',
+      zarrFallback:
+        'https://s3.waw3-1.cloudferro.com/mdl-arco-geo-025/arco/GLOBAL_MULTIYEAR_PHY_001_030/cmems_mod_glo_phy_my_0.083deg_P1D-m_202311/geoChunked.zarr',
+    },
+  },
+];
+
+export function getOverlappingWaterLevelModels(lat, lon) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return [];
+  return WATER_LEVEL_MODELS.filter(m =>
+    m.contains ? m.contains(lat, lon) : pointInBbox(lat, lon, m.bbox, 0),
+  );
+}
+
+export function estimateWaterLevelTier(model, timeMs) {
+  if (model.anfc && timeMs >= (model.anfc.defaultStartMs ?? Infinity)) return 'anfc';
+  if (model.anfcAlt && timeMs >= (model.anfcAlt.defaultStartMs ?? Infinity)) return 'anfcAlt';
+  return 'my';
+}
+
+export async function resolveWaterLevelDatasetForTime(model, timeMs) {
+  if (!model) return null;
+  const [anfcBounds, altBounds, myBounds] = await Promise.all([
+    model.anfc ? fetchRegionalDatasetBounds(model.anfc, model.anfc.varName) : null,
+    model.anfcAlt ? fetchRegionalDatasetBounds(model.anfcAlt, model.anfcAlt.varName) : null,
+    model.my ? fetchRegionalDatasetBounds(model.my, model.my.varName) : null,
+  ]);
+
+  if (model.anfc && anfcBounds && timeMs >= anfcBounds.minMs) {
+    return {
+      tier: 'ANFC',
+      tierName: `${model.name} ANFC (${model.anfc.resolution})`,
+      spec: model.anfc,
+      bounds: anfcBounds,
+    };
+  }
+  if (model.anfcAlt && altBounds && timeMs >= altBounds.minMs) {
+    return {
+      tier: 'ANFC',
+      tierName: `${model.name} ANFC (${model.anfcAlt.resolution})`,
+      spec: model.anfcAlt,
+      bounds: altBounds,
+    };
+  }
+  if (model.my && myBounds && timeMs >= myBounds.minMs && timeMs <= myBounds.maxMs) {
+    return {
+      tier: 'MY',
+      tierName: `${model.name} MY (${model.my.resolution})`,
+      spec: model.my,
+      bounds: myBounds,
+    };
+  }
+  // Fallback if GetCapabilities transiently failed
+  const est = estimateWaterLevelTier(model, timeMs);
+  const spec = model[est] || model.anfc || model.my;
+  if (!spec) return null;
+  return {
+    tier: est === 'my' ? 'MY' : 'ANFC',
+    tierName: `${model.name} (${spec.resolution})`,
+    spec,
+    bounds: { minMs: spec.defaultStartMs ?? null, maxMs: null },
+  };
 }

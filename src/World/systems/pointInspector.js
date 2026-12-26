@@ -1,13 +1,73 @@
 import * as THREE from 'three';
 import { EARTH_RADIUS } from '../components/camera.js';
+import { computeSubsolarLatLonMs } from '../components/sun.js';
+import { isMobileDevice } from './deviceTier.js';
 import {
   fetchPointTimeseriesForLayer,
+  fetchWaterLevelModelsForPoint,
   getActiveTimeseriesPlan,
   planSignature,
 } from './timeseriesService.js';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const COMPASS_16 = [
+  'N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE',
+  'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW',
+];
 const DAY_MS = 86400 * 1000;
+const DEG2RAD = Math.PI / 180;
+const DESKTOP_MIN_WIDTH = 900;
+
+function smoothstep(e0, e1, x) {
+  const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+  return t * t * (3 - 2 * t);
+}
+
+function renderDayNightUnderlay(ctx, { lat, lon, startMs, endMs, padL, padT, plotW, plotH }) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+  const spanMs = endMs - startMs;
+  if (spanMs <= 0 || spanMs > 45 * DAY_MS) return;
+
+  // Fade bands cleanly above 30D so dense daily cycles never alias in 1Y/Full views
+  const fade = spanMs <= 32 * DAY_MS ? 1 : Math.max(0, 1 - (spanMs - 32 * DAY_MS) / (13 * DAY_MS));
+  if (fade <= 0.02) return;
+
+  const sinLat = Math.sin(lat * DEG2RAD);
+  const cosLat = Math.cos(lat * DEG2RAD);
+  const x0 = Math.floor(padL);
+  const x1 = Math.ceil(padL + plotW);
+
+  ctx.save();
+  for (let x = x0; x < x1; x++) {
+    const t = startMs + ((x + 0.5 - padL) / plotW) * spanMs;
+    const sun = computeSubsolarLatLonMs(t);
+    const sinSun = Math.sin(sun.lat * DEG2RAD);
+    const cosSun = Math.cos(sun.lat * DEG2RAD);
+    const sinAlt = sinLat * sinSun + cosLat * cosSun * Math.cos((lon - sun.lon) * DEG2RAD);
+
+    // Civil twilight (-6 deg -> sinAlt ~ -0.1045) smoothly into full daylight (+3 deg -> +0.052)
+    const day = smoothstep(-0.1045, 0.052, sinAlt);
+
+    if (day > 0.02) {
+      ctx.fillStyle = `rgba(186, 214, 245, ${(0.085 * day * fade).toFixed(4)})`;
+      ctx.fillRect(x, padT, 1, plotH);
+    }
+    if (day < 0.98) {
+      const night = 1 - day;
+      ctx.fillStyle = `rgba(1, 3, 7, ${(0.42 * night * fade).toFixed(4)})`;
+      ctx.fillRect(x, padT, 1, plotH);
+    }
+    if (day > 0.5) {
+      ctx.fillStyle = `rgba(255, 224, 150, ${(0.3 * (day - 0.5) * 2 * fade).toFixed(4)})`;
+      ctx.fillRect(x, padT, 1, 1.5);
+    }
+  }
+  ctx.restore();
+}
+
+function isDesktopPanelMode() {
+  return !isMobileDevice() && window.innerWidth > DESKTOP_MIN_WIDTH;
+}
 
 function pad2(n) {
   return String(n).padStart(2, '0');
@@ -32,6 +92,22 @@ function formatAxisTick(ms, spanMs) {
   return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()} ${pad2(d.getUTCHours())}Z`;
 }
 
+function windFromDeg(u, v) {
+  if (!Number.isFinite(u) || !Number.isFinite(v)) return NaN;
+  if (Math.hypot(u, v) < 1e-4) return NaN;
+  return ((Math.atan2(-u, -v) * 180) / Math.PI + 360) % 360;
+}
+
+function compassLabel(deg) {
+  if (!Number.isFinite(deg)) return '';
+  return COMPASS_16[Math.round(deg / 22.5) % 16];
+}
+
+function formatSigned(v, digits = 2) {
+  if (!Number.isFinite(v)) return '—';
+  return `${v >= 0 ? '+' : ''}${v.toFixed(digits)}`;
+}
+
 function findNearestTimeIndex(timesMs, targetMs) {
   if (!timesMs || !timesMs.length) return -1;
   let lo = 0;
@@ -52,9 +128,14 @@ function niceStep(range, targetTicks = 4) {
   return mult * pow;
 }
 
-function computeVisibleWindow(timesMs, activeTimeMs, rangeMode) {
-  const tMin = timesMs[0];
-  const tMax = timesMs[timesMs.length - 1];
+function formatYTick(yv, yStep) {
+  if (Math.abs(yv) < 1e-9) return '0';
+  if (yStep < 0.1) return yv.toFixed(2);
+  if (yStep < 1) return yv.toFixed(1);
+  return String(Math.round(yv));
+}
+
+function computeWindowFromBounds(tMin, tMax, activeTimeMs, rangeMode) {
   if (rangeMode === 'full' || !Number.isFinite(activeTimeMs)) {
     return { startMs: tMin, endMs: tMax };
   }
@@ -62,7 +143,9 @@ function computeVisibleWindow(timesMs, activeTimeMs, rangeMode) {
   let halfSpan;
   if (rangeMode === '1y') halfSpan = 182.5 * DAY_MS;
   else if (rangeMode === '30d') halfSpan = 15 * DAY_MS;
-  else halfSpan = 7 * DAY_MS; // ±7d
+  else if (rangeMode === '3d') halfSpan = 3 * DAY_MS;
+  else if (rangeMode === '1d') halfSpan = 1 * DAY_MS;
+  else halfSpan = 7 * DAY_MS;
 
   let startMs = anchor - halfSpan;
   let endMs = anchor + halfSpan;
@@ -77,10 +160,127 @@ function computeVisibleWindow(timesMs, activeTimeMs, rangeMode) {
   return { startMs: Math.max(tMin, startMs), endMs: Math.min(tMax, endMs) };
 }
 
-function renderSeriesCanvas(canvas, series, { activeTimeMs, rangeMode, hoverMs }) {
+function computeVisibleWindow(timesMs, activeTimeMs, rangeMode) {
+  return computeWindowFromBounds(timesMs[0], timesMs[timesMs.length - 1], activeTimeMs, rangeMode);
+}
+
+function drawDirectionArrow(
+  ctx,
+  x,
+  y,
+  u,
+  v,
+  { length = 11, highlighted = false, color = 'rgba(232, 245, 255, 0.92)' } = {},
+) {
+  const mag = Math.hypot(u, v);
+  if (!Number.isFinite(mag) || mag < 1e-4) return;
+  // Screen space: +x East, -y North -> propagation/downwind TO angle is atan2(-v, u)
+  const angle = Math.atan2(-v, u);
+  const half = length * 0.5;
+  const head = Math.max(3.6, length * 0.38);
+
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  ctx.strokeStyle = 'rgba(5, 8, 12, 0.88)';
+  ctx.lineWidth = highlighted ? 4.2 : 3.2;
+  ctx.beginPath();
+  ctx.moveTo(-half, 0);
+  ctx.lineTo(half, 0);
+  ctx.moveTo(half - head, -head * 0.62);
+  ctx.lineTo(half, 0);
+  ctx.lineTo(half - head, head * 0.62);
+  ctx.stroke();
+
+  ctx.strokeStyle = highlighted ? '#ffffff' : color;
+  ctx.lineWidth = highlighted ? 1.85 : 1.35;
+  ctx.beginPath();
+  ctx.moveTo(-half, 0);
+  ctx.lineTo(half, 0);
+  ctx.moveTo(half - head, -head * 0.62);
+  ctx.lineTo(half, 0);
+  ctx.lineTo(half - head, head * 0.62);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function renderDirectionVectors(
+  ctx,
+  { timesMs, values, u, v, iStart, iEnd, startMs, spanMs, padT, plotW, plotH, xOf, yOf, scaleRef = 20, color },
+) {
+  const slotPx = plotW >= 320 ? 26 : 23;
+  const nSlots = Math.max(4, Math.floor(plotW / slotPx));
+  let ptr = iStart;
+  let lastSingleIdx = -1;
+
+  for (let s = 0; s < nSlots; s++) {
+    const t0 = startMs + (s / nSlots) * spanMs;
+    const t1 = startMs + ((s + 1) / nSlots) * spanMs;
+    while (ptr <= iEnd && timesMs[ptr] < t0) ptr++;
+
+    let sumU = 0;
+    let sumV = 0;
+    let sumVal = 0;
+    let sumT = 0;
+    let cnt = 0;
+    let j = ptr;
+    while (j <= iEnd && timesMs[j] <= t1) {
+      const ui = u[j];
+      const vi = v[j];
+      const val = values[j];
+      if (Number.isFinite(ui) && Number.isFinite(vi) && Number.isFinite(val)) {
+        sumU += ui;
+        sumV += vi;
+        sumVal += val;
+        sumT += timesMs[j];
+        cnt++;
+      }
+      j++;
+    }
+    ptr = j;
+
+    if (cnt === 0) {
+      const midT = 0.5 * (t0 + t1);
+      const near = findNearestTimeIndex(timesMs, midT);
+      if (
+        near >= iStart &&
+        near <= iEnd &&
+        near !== lastSingleIdx &&
+        Math.abs(timesMs[near] - midT) <= (t1 - t0) * 0.6 &&
+        Number.isFinite(u[near]) &&
+        Number.isFinite(v[near]) &&
+        Number.isFinite(values[near])
+      ) {
+        lastSingleIdx = near;
+        sumU = u[near];
+        sumV = v[near];
+        sumVal = values[near];
+        sumT = timesMs[near];
+        cnt = 1;
+      }
+    }
+    if (cnt === 0) continue;
+
+    const meanU = sumU / cnt;
+    const meanV = sumV / cnt;
+    const meanVal = sumVal / cnt;
+    if (Math.hypot(meanU, meanV) < 0.02) continue;
+
+    const ax = xOf(sumT / cnt);
+    const ay = Math.max(padT + 6, Math.min(padT + plotH - 6, yOf(meanVal)));
+    const len = 9.5 + Math.min(1, meanVal / scaleRef) * 3.2;
+    drawDirectionArrow(ctx, ax, ay, meanU, meanV, { length: len, color });
+  }
+}
+
+function renderSeriesCanvas(canvas, series, { activeTimeMs, rangeMode, hoverMs, lat, lon }) {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const cssW = canvas.clientWidth || 320;
-  const cssH = canvas.clientHeight || 110;
+  const cssH = canvas.clientHeight || 112;
   const w = Math.round(cssW * dpr);
   const h = Math.round(cssH * dpr);
   if (canvas.width !== w || canvas.height !== h) {
@@ -92,14 +292,7 @@ function renderSeriesCanvas(canvas, series, { activeTimeMs, rangeMode, hoverMs }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, cssW, cssH);
 
-  const padL = 6;
-  const padR = 34;
-  const padT = 8;
-  const padB = 18;
-  const plotW = Math.max(10, cssW - padL - padR);
-  const plotH = Math.max(10, cssH - padT - padB);
-
-  const { timesMs, values, valuesLow, valuesHigh, layer } = series;
+  const { timesMs, values, valuesLow, valuesHigh, secondary, u, v, layer } = series;
   if (!timesMs.length) return null;
 
   const { startMs, endMs } = computeVisibleWindow(timesMs, activeTimeMs, rangeMode);
@@ -112,16 +305,43 @@ function renderSeriesCanvas(canvas, series, { activeTimeMs, rangeMode, hoverMs }
   let sumV = 0;
   let validCount = 0;
   for (let i = iStart; i <= iEnd; i++) {
-    const v = values[i];
-    if (Number.isFinite(v)) {
-      if (v < minV) minV = v;
-      if (v > maxV) maxV = v;
-      sumV += v;
+    const val = values[i];
+    if (Number.isFinite(val)) {
+      if (val < minV) minV = val;
+      if (val > maxV) maxV = val;
+      sumV += val;
       validCount++;
     }
     if (valuesLow && Number.isFinite(valuesLow[i]) && valuesLow[i] < minV) minV = valuesLow[i];
     if (valuesHigh && Number.isFinite(valuesHigh[i]) && valuesHigh[i] > maxV) maxV = valuesHigh[i];
   }
+
+  let secMin = Infinity;
+  let secMax = -Infinity;
+  let secSum = 0;
+  let secValidCount = 0;
+  if (secondary && secondary.values) {
+    const sVals = secondary.values;
+    for (let i = iStart; i <= iEnd; i++) {
+      const sv = sVals[i];
+      if (Number.isFinite(sv)) {
+        if (sv < secMin) secMin = sv;
+        if (sv > secMax) secMax = sv;
+        secSum += sv;
+        secValidCount++;
+      }
+    }
+  }
+
+  const hasDualAxis = Boolean(secondary && secValidCount > 0);
+  const hasDirectionVectors = Boolean(u && v);
+
+  const padL = hasDualAxis ? 34 : 6;
+  const padR = 34;
+  const padT = hasDualAxis || hasDirectionVectors ? 17 : 8;
+  const padB = 18;
+  const plotW = Math.max(10, cssW - padL - padR);
+  const plotH = Math.max(10, cssH - padT - padB);
 
   if (validCount === 0) {
     ctx.fillStyle = '#8b9aa6';
@@ -132,7 +352,7 @@ function renderSeriesCanvas(canvas, series, { activeTimeMs, rangeMode, hoverMs }
   }
 
   const rawSpan = Math.max(maxV - minV, 0.2);
-  const yStep = niceStep(rawSpan * 1.15, 3);
+  const yStep = niceStep(rawSpan * 1.15, plotH >= 120 ? 4 : 3);
   const floorZero = layer.id === 'wave_hm0' || layer.id === 'wind_speed';
   const yMinRaw = Math.floor((minV - rawSpan * 0.08) / yStep) * yStep;
   const yMin = floorZero ? Math.max(0, yMinRaw) : yMinRaw;
@@ -140,14 +360,14 @@ function renderSeriesCanvas(canvas, series, { activeTimeMs, rangeMode, hoverMs }
   const ySpan = Math.max(1e-4, yMax - yMin);
 
   const xOf = t => padL + ((t - startMs) / spanMs) * plotW;
-  const yOf = v => padT + plotH - ((v - yMin) / ySpan) * plotH;
+  const yOf = val => padT + plotH - ((val - yMin) / ySpan) * plotH;
 
-  // Horizontal grid + right-aligned Y ticks (MyOcean Pro aesthetic)
+  renderDayNightUnderlay(ctx, { lat, lon, startMs, endMs, padL, padT, plotW, plotH });
+
+  // Horizontal grid + primary Y ticks
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
   ctx.lineWidth = 1;
-  ctx.fillStyle = '#8b9aa6';
   ctx.font = '9.5px "SFMono-Regular", Consolas, monospace';
-  ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
 
   for (let yv = yMin; yv <= yMax + yStep * 0.01; yv += yStep) {
@@ -157,15 +377,63 @@ function renderSeriesCanvas(canvas, series, { activeTimeMs, rangeMode, hoverMs }
     ctx.moveTo(padL, py);
     ctx.lineTo(padL + plotW, py);
     ctx.stroke();
-    const lbl = yStep < 1 ? yv.toFixed(1) : String(Math.round(yv));
-    ctx.fillText(lbl, padL + plotW + 5, py);
+
+    const lbl = formatYTick(yv, yStep);
+    if (hasDualAxis) {
+      ctx.fillStyle = '#7fe8a6';
+      ctx.textAlign = 'right';
+      ctx.fillText(lbl, padL - 5, py);
+    } else {
+      ctx.fillStyle = '#8b9aa6';
+      ctx.textAlign = 'left';
+      ctx.fillText(lbl, padL + plotW + 5, py);
+    }
+  }
+
+  let yOfSec = null;
+  if (hasDualAxis) {
+    const secRawSpan = Math.max(secMax - secMin, 1.0);
+    const secStep = niceStep(secRawSpan * 1.15, plotH >= 120 ? 4 : 3);
+    const secYMin = Math.max(0, Math.floor((secMin - secRawSpan * 0.08) / secStep) * secStep);
+    const secYMax = Math.ceil((secMax + secRawSpan * 0.08) / secStep) * secStep;
+    const secYSpan = Math.max(1e-4, secYMax - secYMin);
+    yOfSec = val => padT + plotH - ((val - secYMin) / secYSpan) * plotH;
+
+    // Axis unit tags above left & right scales
+    ctx.font = '8.5px "SFMono-Regular", Consolas, monospace';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = '#7fe8a6';
+    ctx.textAlign = 'right';
+    ctx.fillText(layer.units, padL - 5, 1);
+    ctx.fillStyle = secondary.color;
+    ctx.textAlign = 'left';
+    ctx.fillText(secondary.units, padL + plotW + 5, 1);
+
+    // Secondary right Y ticks
+    ctx.font = '9.5px "SFMono-Regular", Consolas, monospace';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = secondary.color;
+    ctx.strokeStyle = secondary.color;
+    ctx.textAlign = 'left';
+    for (let sv = secYMin; sv <= secYMax + secStep * 0.01; sv += secStep) {
+      const py = Math.round(yOfSec(sv)) + 0.5;
+      if (py < padT - 2 || py > padT + plotH + 2) continue;
+      ctx.save();
+      ctx.globalAlpha = 0.45;
+      ctx.beginPath();
+      ctx.moveTo(padL + plotW, py);
+      ctx.lineTo(padL + plotW + 3, py);
+      ctx.stroke();
+      ctx.restore();
+      ctx.fillText(formatYTick(sv, secStep), padL + plotW + 5, py);
+    }
   }
 
   // Bottom time ticks
-  const nXTicks = 4;
-  ctx.textAlign = 'center';
+  const nXTicks = plotW >= 340 ? 5 : 4;
   ctx.textBaseline = 'top';
   ctx.fillStyle = '#8b9aa6';
+  ctx.font = '9.5px "SFMono-Regular", Consolas, monospace';
   for (let k = 0; k <= nXTicks; k++) {
     const t = startMs + (spanMs * k) / nXTicks;
     const px = xOf(t);
@@ -207,7 +475,6 @@ function renderSeriesCanvas(canvas, series, { activeTimeMs, rangeMode, hoverMs }
       ctx.closePath();
       ctx.fill();
 
-      // Subtle dashed p90 upper envelope guide
       ctx.strokeStyle = 'rgba(122, 196, 255, 0.34)';
       ctx.lineWidth = 0.8;
       ctx.beginPath();
@@ -231,7 +498,7 @@ function renderSeriesCanvas(canvas, series, { activeTimeMs, rangeMode, hoverMs }
     }
   }
 
-  // Waveform plot: min-max pixel-bucket envelope preserves every storm peak at 100k+ points
+  // Primary curve (min-max pixel-bucket envelope preserves every storm peak at 100k+ points)
   const nPts = iEnd - iStart + 1;
   const cols = Math.max(1, Math.floor(plotW));
 
@@ -242,16 +509,15 @@ function renderSeriesCanvas(canvas, series, { activeTimeMs, rangeMode, hoverMs }
     const bCnt = new Uint32Array(cols);
 
     for (let i = iStart; i <= iEnd; i++) {
-      const v = values[i];
-      if (!Number.isFinite(v)) continue;
+      const val = values[i];
+      if (!Number.isFinite(val)) continue;
       const col = Math.min(cols - 1, Math.max(0, Math.floor(((timesMs[i] - startMs) / spanMs) * cols)));
-      if (v < bMin[col]) bMin[col] = v;
-      if (v > bMax[col]) bMax[col] = v;
-      bAvg[col] += v;
+      if (val < bMin[col]) bMin[col] = val;
+      if (val > bMax[col]) bMax[col] = val;
+      bAvg[col] += val;
       bCnt[col]++;
     }
 
-    // Subtle area fill under max envelope
     ctx.fillStyle = layer.fillColor;
     ctx.beginPath();
     let started = false;
@@ -276,7 +542,6 @@ function renderSeriesCanvas(canvas, series, { activeTimeMs, rangeMode, hoverMs }
       ctx.fill();
     }
 
-    // Crisp vertical min-max envelope bars
     ctx.strokeStyle = layer.color;
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -302,17 +567,16 @@ function renderSeriesCanvas(canvas, series, { activeTimeMs, rangeMode, hoverMs }
     }
     ctx.stroke();
   } else {
-    // Direct line trace when zoomed in
     ctx.fillStyle = layer.fillColor;
     ctx.beginPath();
     let started = false;
     let lastX = padL;
     const baseY = padT + plotH;
     for (let i = iStart; i <= iEnd; i++) {
-      const v = values[i];
-      if (!Number.isFinite(v)) continue;
+      const val = values[i];
+      if (!Number.isFinite(val)) continue;
       const x = xOf(timesMs[i]);
-      const y = yOf(v);
+      const y = yOf(val);
       if (!started) {
         ctx.moveTo(x, baseY);
         ctx.lineTo(x, y);
@@ -329,17 +593,17 @@ function renderSeriesCanvas(canvas, series, { activeTimeMs, rangeMode, hoverMs }
     }
 
     ctx.strokeStyle = layer.color;
-    ctx.lineWidth = 1.4;
+    ctx.lineWidth = 1.45;
     ctx.beginPath();
     let penDown = false;
     for (let i = iStart; i <= iEnd; i++) {
-      const v = values[i];
-      if (!Number.isFinite(v)) {
+      const val = values[i];
+      if (!Number.isFinite(val)) {
         penDown = false;
         continue;
       }
       const x = xOf(timesMs[i]);
-      const y = yOf(v);
+      const y = yOf(val);
       if (!penDown) {
         ctx.moveTo(x, y);
         penDown = true;
@@ -348,6 +612,90 @@ function renderSeriesCanvas(canvas, series, { activeTimeMs, rangeMode, hoverMs }
       }
     }
     ctx.stroke();
+  }
+
+  // Secondary axis curve (peak wave period Tp solid, or mean wave period dashed)
+  if (hasDualAxis && yOfSec) {
+    const sVals = secondary.values;
+    ctx.save();
+    ctx.strokeStyle = secondary.color;
+    ctx.lineWidth = 1.35;
+    if (secondary.dashed) ctx.setLineDash([5, 3]);
+
+    ctx.beginPath();
+    if (nPts > cols * 2) {
+      const sAvg = new Float32Array(cols);
+      const sCnt = new Uint32Array(cols);
+      for (let i = iStart; i <= iEnd; i++) {
+        const sv = sVals[i];
+        if (!Number.isFinite(sv)) continue;
+        const col = Math.min(cols - 1, Math.max(0, Math.floor(((timesMs[i] - startMs) / spanMs) * cols)));
+        sAvg[col] += sv;
+        sCnt[col]++;
+      }
+      let penDown = false;
+      for (let c = 0; c < cols; c++) {
+        if (!sCnt[c]) {
+          penDown = false;
+          continue;
+        }
+        const x = padL + c + 0.5;
+        const y = yOfSec(sAvg[c] / sCnt[c]);
+        if (!penDown) {
+          ctx.moveTo(x, y);
+          penDown = true;
+        } else {
+          ctx.lineTo(x, y);
+        }
+      }
+    } else {
+      let penDown = false;
+      for (let i = iStart; i <= iEnd; i++) {
+        const sv = sVals[i];
+        if (!Number.isFinite(sv)) {
+          penDown = false;
+          continue;
+        }
+        const x = xOf(timesMs[i]);
+        const y = yOfSec(sv);
+        if (!penDown) {
+          ctx.moveTo(x, y);
+          penDown = true;
+        } else {
+          ctx.lineTo(x, y);
+        }
+      }
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Direction vector arrows along the primary curve (wind downwind / wave propagation)
+  const isWaveDir = layer.id === 'wave_hm0';
+  const arrowColor = isWaveDir ? 'rgba(218, 255, 232, 0.92)' : 'rgba(232, 245, 255, 0.92)';
+  if (hasDirectionVectors) {
+    renderDirectionVectors(ctx, {
+      timesMs,
+      values,
+      u,
+      v,
+      iStart,
+      iEnd,
+      startMs,
+      spanMs,
+      padT,
+      plotW,
+      plotH,
+      xOf,
+      yOf,
+      scaleRef: isWaveDir ? 6 : 20,
+      color: arrowColor,
+    });
+    ctx.fillStyle = isWaveDir ? 'rgba(127, 232, 166, 0.6)' : 'rgba(154, 199, 232, 0.55)';
+    ctx.font = '8.5px "SFMono-Regular", Consolas, monospace';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText('↑N', padL + 3, 1);
   }
 
   // Active globe timestamp cursor line
@@ -362,10 +710,29 @@ function renderSeriesCanvas(canvas, series, { activeTimeMs, rangeMode, hoverMs }
 
     const ai = findNearestTimeIndex(timesMs, activeTimeMs);
     if (ai >= 0 && Number.isFinite(values[ai])) {
-      ctx.fillStyle = '#f2f5f7';
+      const cy = yOf(values[ai]);
+      if (hasDirectionVectors && Number.isFinite(u[ai]) && Number.isFinite(v[ai])) {
+        const ay = Math.max(padT + 6, Math.min(padT + plotH - 6, cy));
+        drawDirectionArrow(ctx, cx, ay, u[ai], v[ai], {
+          length: 13.5,
+          highlighted: true,
+          color: arrowColor,
+        });
+      } else {
+        ctx.fillStyle = '#f2f5f7';
+        ctx.beginPath();
+        ctx.arc(cx, cy, 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    if (hasDualAxis && yOfSec && ai >= 0 && Number.isFinite(secondary.values[ai])) {
+      ctx.fillStyle = secondary.color;
+      ctx.strokeStyle = '#05080c';
+      ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.arc(cx, yOf(values[ai]), 3, 0, Math.PI * 2);
+      ctx.arc(cx, yOfSec(secondary.values[ai]), 3, 0, Math.PI * 2);
       ctx.fill();
+      ctx.stroke();
     }
   }
 
@@ -383,10 +750,29 @@ function renderSeriesCanvas(canvas, series, { activeTimeMs, rangeMode, hoverMs }
 
     const hi = findNearestTimeIndex(timesMs, hoverMs);
     if (hi >= 0 && Number.isFinite(values[hi])) {
-      ctx.fillStyle = layer.color;
+      const hy = yOf(values[hi]);
+      if (hasDirectionVectors && Number.isFinite(u[hi]) && Number.isFinite(v[hi])) {
+        const ay = Math.max(padT + 6, Math.min(padT + plotH - 6, hy));
+        drawDirectionArrow(ctx, hx, ay, u[hi], v[hi], {
+          length: 14.5,
+          highlighted: true,
+          color: arrowColor,
+        });
+      } else {
+        ctx.fillStyle = layer.color;
+        ctx.beginPath();
+        ctx.arc(hx, hy, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    if (hasDualAxis && yOfSec && hi >= 0 && Number.isFinite(secondary.values[hi])) {
+      ctx.fillStyle = secondary.color;
+      ctx.strokeStyle = '#05080c';
+      ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.arc(hx, yOf(values[hi]), 3.5, 0, Math.PI * 2);
+      ctx.arc(hx, yOfSec(secondary.values[hi]), 3.2, 0, Math.PI * 2);
       ctx.fill();
+      ctx.stroke();
     }
   }
 
@@ -403,10 +789,365 @@ function renderSeriesCanvas(canvas, series, { activeTimeMs, rangeMode, hoverMs }
     min: minV,
     max: maxV,
     mean: sumV / validCount,
+    secValidCount,
+    secMin,
+    secMax,
+    secMean: secValidCount > 0 ? secSum / secValidCount : NaN,
     startMs,
     endMs,
     padL,
     plotW,
+  };
+}
+
+function renderMultiSeriesCanvas(canvas, wlState, { activeTimeMs, rangeMode, hoverMs, lat, lon }) {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const cssW = canvas.clientWidth || 380;
+  const cssH = canvas.clientHeight || 152;
+  const w = Math.round(cssW * dpr);
+  const h = Math.round(cssH * dpr);
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
+  }
+
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+
+  const padL = 6;
+  const padR = 38;
+  const padT = 10;
+  const padB = 18;
+  const plotW = Math.max(10, cssW - padL - padR);
+  const plotH = Math.max(10, cssH - padT - padB);
+
+  const loaded = wlState.loaded;
+  if (!loaded.length) {
+    if (wlState.pendingIds.size === 0) {
+      ctx.fillStyle = '#8b9aa6';
+      ctx.font = '11px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('No ocean data at this point (land / masked)', padL + plotW / 2, padT + plotH / 2 + 4);
+    }
+    return null;
+  }
+
+  const visible = loaded.filter(s => !wlState.hiddenIds.has(s.modelId));
+  const spanSource = visible.length ? visible : loaded;
+
+  let tMin = Infinity;
+  let tMax = -Infinity;
+  for (const s of spanSource) {
+    if (!s.timesMs.length) continue;
+    if (s.timesMs[0] < tMin) tMin = s.timesMs[0];
+    if (s.timesMs[s.timesMs.length - 1] > tMax) tMax = s.timesMs[s.timesMs.length - 1];
+  }
+  if (!Number.isFinite(tMin) || !Number.isFinite(tMax)) return null;
+
+  const { startMs, endMs } = computeWindowFromBounds(tMin, tMax, activeTimeMs, rangeMode);
+  const spanMs = Math.max(1, endMs - startMs);
+
+  // Per-model slice & window mean (for optional datum alignment)
+  const prepared = [];
+  let minV = Infinity;
+  let maxV = -Infinity;
+
+  for (const s of visible) {
+    if (!s.timesMs.length) continue;
+    const iStart = Math.max(0, findNearestTimeIndex(s.timesMs, startMs) - 1);
+    const iEnd = Math.min(s.timesMs.length - 1, findNearestTimeIndex(s.timesMs, endMs) + 1);
+    let sum = 0;
+    let cnt = 0;
+    let sMin = Infinity;
+    let sMax = -Infinity;
+    for (let i = iStart; i <= iEnd; i++) {
+      const val = s.values[i];
+      if (!Number.isFinite(val)) continue;
+      sum += val;
+      cnt++;
+      if (val < sMin) sMin = val;
+      if (val > sMax) sMax = val;
+    }
+    if (cnt === 0) continue;
+    const mean = sum / cnt;
+    const offset = wlState.demean ? mean : 0;
+    const adjMin = sMin - offset;
+    const adjMax = sMax - offset;
+    if (adjMin < minV) minV = adjMin;
+    if (adjMax > maxV) maxV = adjMax;
+    prepared.push({ series: s, iStart, iEnd, mean, offset, adjMin, adjMax });
+  }
+
+  if (!prepared.length) {
+    ctx.fillStyle = '#8b9aa6';
+    ctx.font = '11px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(
+      visible.length ? 'No WL samples in selected window' : 'Click a model pill above to show',
+      padL + plotW / 2,
+      padT + plotH / 2 + 4,
+    );
+    return { validCount: 0, startMs, endMs, padL, plotW, offsets: new Map() };
+  }
+
+  const rawSpan = Math.max(maxV - minV, 0.2);
+  const yStep = niceStep(rawSpan * 1.15, plotH >= 120 ? 4 : 3);
+  const yMin = Math.floor((minV - rawSpan * 0.08) / yStep) * yStep;
+  const yMax = Math.ceil((maxV + rawSpan * 0.08) / yStep) * yStep;
+  const ySpan = Math.max(1e-4, yMax - yMin);
+
+  const xOf = t => padL + ((t - startMs) / spanMs) * plotW;
+  const yOf = val => padT + plotH - ((val - yMin) / ySpan) * plotH;
+
+  renderDayNightUnderlay(ctx, { lat, lon, startMs, endMs, padL, padT, plotW, plotH });
+
+  // Horizontal grid + right-aligned Y ticks
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+  ctx.lineWidth = 1;
+  ctx.fillStyle = '#8b9aa6';
+  ctx.font = '9.5px "SFMono-Regular", Consolas, monospace';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+
+  for (let yv = yMin; yv <= yMax + yStep * 0.01; yv += yStep) {
+    const py = Math.round(yOf(yv)) + 0.5;
+    if (py < padT - 2 || py > padT + plotH + 2) continue;
+    ctx.beginPath();
+    ctx.moveTo(padL, py);
+    ctx.lineTo(padL + plotW, py);
+    ctx.stroke();
+    ctx.fillText(formatYTick(yv, yStep), padL + plotW + 5, py);
+  }
+
+  // Zero datum line
+  if (0 >= yMin && 0 <= yMax) {
+    const zy = Math.round(yOf(0)) + 0.5;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(padL, zy);
+    ctx.lineTo(padL + plotW, zy);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Bottom time ticks
+  const nXTicks = plotW >= 340 ? 5 : 4;
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = '#8b9aa6';
+  for (let k = 0; k <= nXTicks; k++) {
+    const t = startMs + (spanMs * k) / nXTicks;
+    const px = xOf(t);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
+    ctx.beginPath();
+    ctx.moveTo(Math.round(px) + 0.5, padT);
+    ctx.lineTo(Math.round(px) + 0.5, padT + plotH);
+    ctx.stroke();
+
+    if (k === 0) ctx.textAlign = 'left';
+    else if (k === nXTicks) ctx.textAlign = 'right';
+    else ctx.textAlign = 'center';
+    ctx.fillText(formatAxisTick(t, spanMs), px, padT + plotH + 4);
+  }
+
+  // Draw coarse/global models first and finest regional models on top
+  const cols = Math.max(1, Math.floor(plotW));
+  const multi = prepared.length > 1;
+  const drawOrder = prepared.slice().reverse();
+
+  for (const item of drawOrder) {
+    const { series: s, iStart, iEnd, offset } = item;
+    const color = s.color;
+    const nPts = iEnd - iStart + 1;
+
+    if (nPts > cols * 2) {
+      const bMin = new Float32Array(cols).fill(Infinity);
+      const bMax = new Float32Array(cols).fill(-Infinity);
+      const bAvg = new Float32Array(cols);
+      const bCnt = new Uint32Array(cols);
+
+      for (let i = iStart; i <= iEnd; i++) {
+        const raw = s.values[i];
+        if (!Number.isFinite(raw)) continue;
+        const val = raw - offset;
+        const col = Math.min(cols - 1, Math.max(0, Math.floor(((s.timesMs[i] - startMs) / spanMs) * cols)));
+        if (val < bMin[col]) bMin[col] = val;
+        if (val > bMax[col]) bMax[col] = val;
+        bAvg[col] += val;
+        bCnt[col]++;
+      }
+
+      // Soft min-max tidal range envelope so overlapping models stay readable
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = multi ? 0.28 : 0.45;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let c = 0; c < cols; c++) {
+        if (!bCnt[c]) continue;
+        const x = padL + c + 0.5;
+        const yTop = yOf(bMax[c]);
+        const yBot = yOf(bMin[c]);
+        ctx.moveTo(x, yTop);
+        ctx.lineTo(x, Math.max(yBot, yTop + 0.8));
+      }
+      ctx.stroke();
+
+      // Crisp mean curve through the envelope
+      ctx.globalAlpha = s.modelId === 'glo' && multi ? 0.88 : 0.98;
+      ctx.lineWidth = s.modelId === 'glo' && multi ? 1.25 : 1.5;
+      ctx.beginPath();
+      let penDown = false;
+      for (let c = 0; c < cols; c++) {
+        if (!bCnt[c]) {
+          penDown = false;
+          continue;
+        }
+        const x = padL + c + 0.5;
+        const y = yOf(bAvg[c] / bCnt[c]);
+        if (!penDown) {
+          ctx.moveTo(x, y);
+          penDown = true;
+        } else {
+          ctx.lineTo(x, y);
+        }
+      }
+      ctx.stroke();
+      ctx.restore();
+    } else {
+      if (!multi) {
+        const baseY = 0 >= yMin && 0 <= yMax ? yOf(0) : padT + plotH;
+        ctx.save();
+        ctx.fillStyle = color;
+        ctx.globalAlpha = 0.12;
+        ctx.beginPath();
+        let started = false;
+        let lastX = padL;
+        for (let i = iStart; i <= iEnd; i++) {
+          const raw = s.values[i];
+          if (!Number.isFinite(raw)) continue;
+          const x = xOf(s.timesMs[i]);
+          const y = yOf(raw - offset);
+          if (!started) {
+            ctx.moveTo(x, baseY);
+            ctx.lineTo(x, y);
+            started = true;
+          } else {
+            ctx.lineTo(x, y);
+          }
+          lastX = x;
+        }
+        if (started) {
+          ctx.lineTo(lastX, baseY);
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = s.modelId === 'glo' && multi ? 0.88 : 0.98;
+      ctx.lineWidth = s.modelId === 'glo' && multi ? 1.3 : 1.55;
+      ctx.beginPath();
+      let penDown = false;
+      for (let i = iStart; i <= iEnd; i++) {
+        const raw = s.values[i];
+        if (!Number.isFinite(raw)) {
+          penDown = false;
+          continue;
+        }
+        const x = xOf(s.timesMs[i]);
+        const y = yOf(raw - offset);
+        if (!penDown) {
+          ctx.moveTo(x, y);
+          penDown = true;
+        } else {
+          ctx.lineTo(x, y);
+        }
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // Active globe timestamp cursor line + dots on each visible model
+  if (Number.isFinite(activeTimeMs) && activeTimeMs >= startMs && activeTimeMs <= endMs) {
+    const cx = Math.round(xOf(activeTimeMs)) + 0.5;
+    ctx.strokeStyle = '#9ac7e8';
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.moveTo(cx, padT);
+    ctx.lineTo(cx, padT + plotH);
+    ctx.stroke();
+
+    for (const item of drawOrder) {
+      const s = item.series;
+      if (activeTimeMs < s.timesMs[0] || activeTimeMs > s.timesMs[s.timesMs.length - 1]) continue;
+      const ai = findNearestTimeIndex(s.timesMs, activeTimeMs);
+      if (ai >= 0 && Number.isFinite(s.values[ai])) {
+        ctx.fillStyle = s.color;
+        ctx.strokeStyle = '#05080c';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(cx, yOf(s.values[ai] - item.offset), 3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+  }
+
+  // Hover crosshair + dots on each visible model
+  if (Number.isFinite(hoverMs) && hoverMs >= startMs && hoverMs <= endMs) {
+    const hx = Math.round(xOf(hoverMs)) + 0.5;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.48)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(hx, padT);
+    ctx.lineTo(hx, padT + plotH);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    for (const item of drawOrder) {
+      const s = item.series;
+      if (hoverMs < s.timesMs[0] || hoverMs > s.timesMs[s.timesMs.length - 1]) continue;
+      const hi = findNearestTimeIndex(s.timesMs, hoverMs);
+      if (hi >= 0 && Number.isFinite(s.values[hi])) {
+        ctx.fillStyle = s.color;
+        ctx.strokeStyle = '#05080c';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(hx, yOf(s.values[hi] - item.offset), 3.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+  }
+
+  // Baseline axis rule
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(padL, padT + plotH + 0.5);
+  ctx.lineTo(padL + plotW, padT + plotH + 0.5);
+  ctx.stroke();
+
+  const offsets = new Map();
+  for (const item of prepared) offsets.set(item.series.modelId, item.offset);
+
+  return {
+    validCount: prepared.length,
+    min: minV,
+    max: maxV,
+    startMs,
+    endMs,
+    padL,
+    plotW,
+    offsets,
   };
 }
 
@@ -427,10 +1168,11 @@ export class PointInspector {
 
     this.selected = null; // { localDir: THREE.Vector3, lat, lon }
     this.collapsed = false;
+    this.isDesktopPanel = isDesktopPanelMode();
     this.rangeMode = '7d';
     this._userSelectedRange = false;
     this.hoverMs = null;
-    this.loadedSeries = []; // array of { layer, store, status, series?, error?, panelEls?, layout? }
+    this.loadedSeries = [];
     this._activePlanSig = '';
     this._fetchSeq = 0;
     this._abortController = null;
@@ -455,8 +1197,28 @@ export class PointInspector {
     this._downInfo = null;
     this._dragState = null;
 
+    this._syncDockState();
     this._bindCanvasPick();
     this._bindPopupUi();
+  }
+
+  _syncDockState() {
+    const desktop = isDesktopPanelMode();
+    const changed = desktop !== this.isDesktopPanel;
+    this.isDesktopPanel = desktop;
+    const dockOpen = desktop && Boolean(this.selected) && !this.collapsed;
+
+    if (this.popupEl) {
+      this.popupEl.classList.toggle('ts-desktop-dock', desktop);
+      if (desktop) {
+        this.popupEl.style.left = '';
+        this.popupEl.style.top = '';
+        this.popupEl.style.width = '';
+        this._userPositioned = false;
+      }
+    }
+    document.body.classList.toggle('ts-desktop-open', dockOpen);
+    return changed;
   }
 
   _bindCanvasPick() {
@@ -513,9 +1275,10 @@ export class PointInspector {
       });
     }
 
-    // Draggable popup header so user can reposition freely while slim leader line tracks the globe point
+    // Draggable header only in floating/mobile popup mode (disabled when docked as desktop left panel)
     if (this.headerEl && this.popupEl) {
       this.headerEl.addEventListener('pointerdown', e => {
+        if (this.isDesktopPanel) return;
         if (e.target.closest('button')) return;
         if (e.pointerType === 'mouse' && e.button !== 0) return;
         e.preventDefault();
@@ -561,9 +1324,20 @@ export class PointInspector {
     });
 
     window.addEventListener('resize', () => {
+      const modeChanged = this._syncDockState();
       if (!this.selected) return;
-      this._clampPopupInViewport();
-      this._redrawAllCharts();
+      if (!this.isDesktopPanel) {
+        if (modeChanged) {
+          this._placePopupNear(window.innerWidth * 0.5, window.innerHeight * 0.5);
+        } else {
+          this._clampPopupInViewport();
+        }
+      }
+      if (modeChanged) {
+        this.refreshSeries({ force: true });
+      } else {
+        this._redrawAllCharts();
+      }
       this.updateLeader();
     });
   }
@@ -620,12 +1394,18 @@ export class PointInspector {
     // SVGElement lacks HTMLElement.hidden setter -> manage attribute explicitly
     if (this.svgEl) this.svgEl.removeAttribute('hidden');
 
-    if (!this._userPositioned || clientX != null) {
+    this._syncDockState();
+
+    if (!this.isDesktopPanel && (!this._userPositioned || clientX != null)) {
       this._placePopupNear(clientX ?? window.innerWidth * 0.5, clientY ?? window.innerHeight * 0.5);
     }
 
     this.refreshSeries({ force: true });
     this.updateLeader();
+    requestAnimationFrame(() => {
+      this._redrawAllCharts();
+      this.updateLeader();
+    });
   }
 
   setCollapsed(collapsed) {
@@ -633,15 +1413,19 @@ export class PointInspector {
     this.collapsed = Boolean(collapsed);
     if (this.popupEl) this.popupEl.hidden = this.collapsed;
     if (this.pinBadgeBtn) this.pinBadgeBtn.hidden = !this.collapsed;
+    this._syncDockState();
     if (!this.collapsed) {
-      this._clampPopupInViewport();
-      this._redrawAllCharts();
+      if (!this.isDesktopPanel) this._clampPopupInViewport();
+      requestAnimationFrame(() => {
+        this._redrawAllCharts();
+        this.updateLeader();
+      });
     }
     this.updateLeader();
   }
 
   _placePopupNear(px, py) {
-    if (!this.popupEl) return;
+    if (!this.popupEl || this.isDesktopPanel) return;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const w = Math.min(356, vw - 24);
@@ -656,18 +1440,17 @@ export class PointInspector {
       return;
     }
 
-    // Desktop: open on opposite side of tapped point with clear breathing room for the slim leader line
+    // Floating fallback (narrow desktop or ?mobile=1 on wide screen)
     const gap = 64;
     const approxH = 396;
     const preferRight = px < vw * 0.52;
     let x = preferRight ? px + gap : px - gap - w;
-    // Keep clear of left margin and right dat.GUI / bottom-right zoom rail (290px)
     const minX = 16;
     const maxX = Math.max(minX, vw - w - 290);
     x = Math.min(maxX, Math.max(minX, x));
 
     const minY = 62;
-    const bottomReserve = 108; // clear of #time-bar + #legends-row
+    const bottomReserve = 108;
     const maxY = Math.max(minY, vh - approxH - bottomReserve);
     const y = Math.min(maxY, Math.max(minY, py - approxH * 0.48));
 
@@ -676,7 +1459,7 @@ export class PointInspector {
   }
 
   _clampPopupInViewport() {
-    if (!this.popupEl || this.popupEl.hidden) return;
+    if (!this.popupEl || this.popupEl.hidden || this.isDesktopPanel) return;
     const rect = this.popupEl.getBoundingClientRect();
     const bottomReserve = this._userPositioned ? 8 : 108;
     const x = Math.min(window.innerWidth - rect.width - 8, Math.max(8, rect.left));
@@ -700,6 +1483,7 @@ export class PointInspector {
       timeMs,
       this.selected.lat,
       this.selected.lon,
+      { includeWaterLevel: this.isDesktopPanel },
     );
     const sig = planSignature(plan);
     if (sig !== this._activePlanSig) {
@@ -715,7 +1499,14 @@ export class PointInspector {
     if (!Number.isFinite(timeMs)) return;
 
     const { lat, lon } = this.selected;
-    const plan = getActiveTimeseriesPlan(this.params, this.earth, timeMs, lat, lon);
+    const plan = getActiveTimeseriesPlan(
+      this.params,
+      this.earth,
+      timeMs,
+      lat,
+      lon,
+      { includeWaterLevel: this.isDesktopPanel },
+    );
     const sig = planSignature(plan);
     if (!force && sig === this._activePlanSig) {
       this._redrawAllCharts();
@@ -741,7 +1532,7 @@ export class PointInspector {
 
     if (this.sourceEl) {
       const hasWn3 = plan.some(p => p.store?.provider === 'weathernext3');
-      const hasZarr = plan.some(p => p.store?.provider !== 'weathernext3');
+      const hasZarr = plan.some(p => p.multiModel || p.store?.provider !== 'weathernext3');
       this.sourceEl.textContent =
         hasWn3 && hasZarr
           ? 'ARCO Zarr · WeatherNext 3'
@@ -751,6 +1542,11 @@ export class PointInspector {
     }
 
     for (const item of plan) {
+      if (item.multiModel) {
+        this._mountWaterLevelPanel(item, { lat, lon, seq, signal: controller.signal });
+        continue;
+      }
+
       const pendingStore = item.region
         ? {
             tier: item.region.shortName,
@@ -759,6 +1555,7 @@ export class PointInspector {
           }
         : item.store;
       const entry = {
+        multiModel: false,
         layer: item.layer,
         store: pendingStore,
         status: 'loading',
@@ -783,6 +1580,7 @@ export class PointInspector {
           entry.store = result.store;
           entry.panelEls.tierEl.textContent = result.store.tier;
           entry.panelEls.tierEl.title = `${result.store.tierName} (${result.store.productId})`;
+          this._syncWaveSecondaryLegend(entry);
           this._renderEntry(entry);
         })
         .catch(err => {
@@ -795,60 +1593,65 @@ export class PointInspector {
         });
     }
 
-    if (!this._userPositioned) {
+    if (!this.isDesktopPanel && !this._userPositioned) {
       this._clampPopupInViewport();
       this.updateLeader();
     }
   }
 
-  _createPanelDom(layer, store) {
-    const root = document.createElement('div');
-    root.className = 'ts-panel';
+  _mountWaterLevelPanel(item, { lat, lon, seq, signal }) {
+    const wlState = {
+      models: item.models,
+      loaded: [],
+      pendingIds: new Set(item.models.map(m => m.id)),
+      hiddenIds: new Set(),
+      demean: false,
+    };
 
-    const head = document.createElement('div');
-    head.className = 'ts-panel-head';
+    const panelEls = this._createWaterLevelPanelDom(item.layer, wlState);
+    const entry = {
+      multiModel: true,
+      layer: item.layer,
+      status: 'loading',
+      wlState,
+      layout: null,
+      panelEls,
+    };
+    this.loadedSeries.push(entry);
+    this.bodyEl.appendChild(panelEls.root);
 
-    const titleWrap = document.createElement('div');
-    titleWrap.className = 'ts-panel-title';
-    const dot = document.createElement('span');
-    dot.className = 'ts-dot';
-    dot.style.background = layer.color;
-    const nameEl = document.createElement('span');
-    nameEl.textContent = layer.label;
-    const tierEl = document.createElement('span');
-    tierEl.className = 'ts-tier';
-    tierEl.textContent = store.tier;
-    tierEl.title = `${store.tierName} (${store.productId})`;
-    titleWrap.append(dot, nameEl, tierEl);
+    this._renderWaterLevelLegend(entry);
 
-    const valEl = document.createElement('span');
-    valEl.className = 'ts-val';
-    valEl.style.color = layer.color;
-    valEl.textContent = '…';
+    const priorityIndex = new Map(item.models.map((m, i) => [m.id, i]));
 
-    head.append(titleWrap, valEl);
+    fetchWaterLevelModelsForPoint({
+      models: item.models,
+      timeMs: item.timeMs,
+      lat,
+      lon,
+      signal,
+      onModelUpdate: ({ model, result }) => {
+        if (seq !== this._fetchSeq) return;
+        wlState.pendingIds.delete(model.id);
+        if (result && result.stats.count > 0) {
+          wlState.loaded.push(result);
+          wlState.loaded.sort((a, b) => (priorityIndex.get(a.modelId) ?? 99) - (priorityIndex.get(b.modelId) ?? 99));
+        }
+        entry.status = wlState.loaded.length > 0 || wlState.pendingIds.size === 0 ? 'ready' : 'loading';
+        this._renderWaterLevelEntry(entry);
+      },
+    }).then(() => {
+      if (seq !== this._fetchSeq) return;
+      wlState.pendingIds.clear();
+      entry.status = 'ready';
+      this._renderWaterLevelEntry(entry);
+    });
+  }
 
-    const canvasWrap = document.createElement('div');
-    canvasWrap.className = 'ts-canvas-wrap';
-    const canvas = document.createElement('canvas');
-    canvas.className = 'ts-canvas';
-    const statusEl = document.createElement('div');
-    statusEl.className = 'ts-panel-status';
-    statusEl.textContent =
-      store.provider === 'weathernext3'
-        ? 'Fetching WeatherNext 3 forecast…'
-        : `Fetching ${store.tierName} Zarr…`;
-    canvasWrap.append(canvas, statusEl);
-
-    const statsEl = document.createElement('div');
-    statsEl.className = 'ts-stats';
-
-    root.append(head, canvasWrap, statsEl);
-
-    // Hover to scrub timestamp + click to seek globe to any storm peak
+  _bindCanvasInteraction(canvas) {
     const timeFromEvent = e => {
       const entry = this.loadedSeries.find(x => x.panelEls.canvas === canvas);
-      if (!entry || !entry.layout || !entry.series) return null;
+      if (!entry || !entry.layout) return null;
       const rect = canvas.getBoundingClientRect();
       const { padL, plotW, startMs, endMs } = entry.layout;
       const frac = Math.min(1, Math.max(0, (e.clientX - rect.left - padL) / plotW));
@@ -873,11 +1676,148 @@ export class PointInspector {
       if (t == null || !this.onSeekTime) return;
       this.onSeekTime(t);
     });
+  }
 
-    return { root, valEl, tierEl, canvas, statusEl, statsEl };
+  _createPanelDom(layer, store) {
+    const root = document.createElement('div');
+    root.className = 'ts-panel';
+
+    const head = document.createElement('div');
+    head.className = 'ts-panel-head';
+
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'ts-panel-title';
+    const dot = document.createElement('span');
+    dot.className = 'ts-dot';
+    dot.style.background = layer.color;
+    const nameEl = document.createElement('span');
+    nameEl.textContent =
+      layer.id === 'wave_hm0'
+        ? 'Waves (Hm0)'
+        : layer.id === 'wind_speed' && !this.isDesktopPanel
+          ? '10 m Wind'
+          : layer.label;
+    const secBadgeEl = document.createElement('span');
+    secBadgeEl.className = 'ts-sec-badge';
+    secBadgeEl.hidden = true;
+    const tierEl = document.createElement('span');
+    tierEl.className = 'ts-tier';
+    tierEl.textContent = store.tier;
+    tierEl.title = `${store.tierName} (${store.productId})`;
+    titleWrap.append(dot, nameEl, secBadgeEl, tierEl);
+
+    const valEl = document.createElement('span');
+    valEl.className = 'ts-val';
+    valEl.style.color = layer.color;
+    valEl.textContent = '…';
+
+    head.append(titleWrap, valEl);
+
+    const canvasWrap = document.createElement('div');
+    canvasWrap.className = 'ts-canvas-wrap';
+    const canvas = document.createElement('canvas');
+    canvas.className = 'ts-canvas';
+    const statusEl = document.createElement('div');
+    statusEl.className = 'ts-panel-status';
+    statusEl.textContent =
+      store.provider === 'weathernext3'
+        ? 'Fetching WeatherNext 3 forecast…'
+        : `Fetching ${store.tierName} Zarr…`;
+    canvasWrap.append(canvas, statusEl);
+
+    const statsEl = document.createElement('div');
+    statsEl.className = 'ts-stats';
+
+    root.append(head, canvasWrap, statsEl);
+    this._bindCanvasInteraction(canvas);
+
+    return { root, valEl, tierEl, secBadgeEl, canvas, statusEl, statsEl };
+  }
+
+  _createWaterLevelPanelDom(layer, wlState) {
+    const root = document.createElement('div');
+    root.className = 'ts-panel ts-panel-wl';
+
+    const head = document.createElement('div');
+    head.className = 'ts-panel-head';
+
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'ts-panel-title';
+    const dot = document.createElement('span');
+    dot.className = 'ts-dot';
+    dot.style.background = layer.color;
+    const nameEl = document.createElement('span');
+    nameEl.textContent = layer.label;
+    const countBadge = document.createElement('span');
+    countBadge.className = 'ts-tier';
+    countBadge.textContent =
+      wlState.models.length > 1 ? `${wlState.models.length} models` : 'GLO';
+    titleWrap.append(dot, nameEl, countBadge);
+
+    const headRight = document.createElement('div');
+    headRight.className = 'ts-wl-controls';
+    const timeEl = document.createElement('span');
+    timeEl.className = 'ts-wl-time';
+    const demeanBtn = document.createElement('button');
+    demeanBtn.type = 'button';
+    demeanBtn.className = 'ts-chip-toggle';
+    demeanBtn.textContent = '−x̄';
+    demeanBtn.title = 'Toggle datum alignment (subtract each model’s window mean)';
+    demeanBtn.addEventListener('click', () => {
+      wlState.demean = !wlState.demean;
+      demeanBtn.classList.toggle('is-active', wlState.demean);
+      const entry = this.loadedSeries.find(e => e.wlState === wlState);
+      if (entry) this._renderWaterLevelEntry(entry);
+    });
+    headRight.append(timeEl, demeanBtn);
+    head.append(titleWrap, headRight);
+
+    const legendEl = document.createElement('div');
+    legendEl.className = 'ts-wl-legend';
+
+    const canvasWrap = document.createElement('div');
+    canvasWrap.className = 'ts-canvas-wrap';
+    const canvas = document.createElement('canvas');
+    canvas.className = 'ts-canvas';
+    const statusEl = document.createElement('div');
+    statusEl.className = 'ts-panel-status';
+    statusEl.textContent = `Fetching ${wlState.models.map(m => m.shortName).join(' · ')} WL…`;
+    canvasWrap.append(canvas, statusEl);
+
+    const statsEl = document.createElement('div');
+    statsEl.className = 'ts-stats';
+
+    root.append(head, legendEl, canvasWrap, statsEl);
+    this._bindCanvasInteraction(canvas);
+
+    return { root, countBadge, timeEl, demeanBtn, legendEl, canvas, statusEl, statsEl };
+  }
+
+  _syncWaveSecondaryLegend(entry) {
+    const sec = entry.series?.secondary;
+    const badge = entry.panelEls.secBadgeEl;
+    if (!badge) return;
+    if (!sec) {
+      badge.hidden = true;
+      return;
+    }
+    badge.hidden = false;
+    badge.textContent = '';
+    const line = document.createElement('span');
+    line.className = sec.dashed ? 'ts-sec-swatch is-dashed' : 'ts-sec-swatch';
+    line.style.borderColor = sec.color;
+    const lbl = document.createElement('span');
+    lbl.textContent = sec.shortLabel;
+    lbl.style.color = sec.color;
+    badge.title = sec.isFallback ? `${sec.label} (Tp unavailable)` : sec.label;
+    badge.append(line, lbl);
   }
 
   _renderEntry(entry) {
+    if (entry.multiModel) {
+      this._renderWaterLevelEntry(entry);
+      return;
+    }
     if (entry.status !== 'ready' || !entry.series) return;
     const { canvas, valEl, statusEl, statsEl } = entry.panelEls;
     statusEl.hidden = true;
@@ -887,22 +1827,61 @@ export class PointInspector {
       activeTimeMs,
       rangeMode: this.rangeMode,
       hoverMs: this.hoverMs,
+      lat: this.selected?.lat,
+      lon: this.selected?.lon,
     });
     entry.layout = layout;
 
-    const { timesMs, values, valuesLow, valuesHigh, layer } = entry.series;
+    const { timesMs, values, valuesLow, valuesHigh, secondary, u, v, layer } = entry.series;
     const queryMs = this.hoverMs ?? activeTimeMs;
     const idx = Number.isFinite(queryMs) ? findNearestTimeIndex(timesMs, queryMs) : -1;
-    const v = idx >= 0 ? values[idx] : NaN;
-    if (Number.isFinite(v)) {
+    const val = idx >= 0 ? values[idx] : NaN;
+
+    if (Number.isFinite(val)) {
       const prefix = this.hoverMs != null ? `${formatUtcShort(timesMs[idx])} · ` : '';
-      const lo = valuesLow && idx >= 0 ? valuesLow[idx] : NaN;
-      const hi = valuesHigh && idx >= 0 ? valuesHigh[idx] : NaN;
-      const spread =
-        Number.isFinite(lo) && Number.isFinite(hi)
-          ? ` (${lo.toFixed(1)}–${hi.toFixed(1)})`
+      if (secondary && idx >= 0 && Number.isFinite(secondary.values[idx])) {
+        const sv = secondary.values[idx];
+        const deg = u && v ? windFromDeg(u[idx], v[idx]) : NaN;
+        const dirText = Number.isFinite(deg)
+          ? this.isDesktopPanel
+            ? ` ${compassLabel(deg)} ${Math.round(deg)}°`
+            : ` ${compassLabel(deg)}`
           : '';
-      valEl.textContent = `${prefix}${v.toFixed(1)} ${layer.units}${spread}`;
+        valEl.textContent = '';
+        if (prefix) {
+          const pre = document.createElement('span');
+          pre.className = 'ts-val-muted';
+          pre.textContent = prefix;
+          valEl.appendChild(pre);
+        }
+        const pri = document.createElement('span');
+        pri.style.color = layer.color;
+        pri.textContent = this.isDesktopPanel
+          ? `${val.toFixed(1)} ${layer.units}${dirText}`
+          : `${val.toFixed(1)}${layer.units}${dirText}`;
+        const sep = document.createElement('span');
+        sep.className = 'ts-val-muted';
+        sep.textContent = ' · ';
+        const secSpan = document.createElement('span');
+        secSpan.style.color = secondary.color;
+        secSpan.textContent = `${secondary.shortLabel} ${sv.toFixed(1)}${secondary.units}`;
+        valEl.append(pri, sep, secSpan);
+      } else {
+        const lo = valuesLow && idx >= 0 ? valuesLow[idx] : NaN;
+        const hi = valuesHigh && idx >= 0 ? valuesHigh[idx] : NaN;
+        const spread =
+          this.isDesktopPanel && Number.isFinite(lo) && Number.isFinite(hi)
+            ? ` (${lo.toFixed(1)}–${hi.toFixed(1)})`
+            : '';
+        let dirPart = '';
+        if (u && v && idx >= 0) {
+          const deg = windFromDeg(u[idx], v[idx]);
+          if (Number.isFinite(deg)) {
+            dirPart = ` · ${compassLabel(deg)} ${Math.round(deg)}°`;
+          }
+        }
+        valEl.textContent = `${prefix}${val.toFixed(1)} ${layer.units}${spread}${dirPart}`;
+      }
     } else {
       valEl.textContent = '—';
     }
@@ -910,18 +1889,144 @@ export class PointInspector {
     if (layout && layout.validCount > 0) {
       const spanStart = formatUtcShort(layout.startMs).slice(0, 10);
       const spanEnd = formatUtcShort(layout.endMs).slice(0, 10);
-      const spreadTag = valuesLow && valuesHigh ? ' · p10–p90' : '';
-      statsEl.textContent =
-        `x̄ ${layout.mean.toFixed(2)}  ↓ ${layout.min.toFixed(2)}  ↑ ${layout.max.toFixed(2)} ${layer.units}` +
-        `${spreadTag}  ·  ${spanStart} → ${spanEnd}`;
+      if (secondary && layout.secValidCount > 0) {
+        statsEl.textContent = this.isDesktopPanel
+          ? `Hm0 x̄${layout.mean.toFixed(2)} ↓${layout.min.toFixed(2)} ↑${layout.max.toFixed(2)}m · ${secondary.shortLabel} x̄${layout.secMean.toFixed(1)} ↑${layout.secMax.toFixed(1)}s · ${spanStart}→${spanEnd}`
+          : `Hm0 ${layout.min.toFixed(1)}–${layout.max.toFixed(1)}m · ${secondary.shortLabel} ${layout.secMin.toFixed(0)}–${layout.secMax.toFixed(0)}s · ${spanStart.slice(5)}→${spanEnd.slice(5)}`;
+      } else {
+        const spreadTag = valuesLow && valuesHigh ? ' · p10–p90' : '';
+        const dirTag = u && v ? ' · →downwind' : '';
+        statsEl.textContent = this.isDesktopPanel
+          ? `x̄ ${layout.mean.toFixed(2)} ↓ ${layout.min.toFixed(2)} ↑ ${layout.max.toFixed(2)} ${layer.units}${spreadTag}${dirTag} · ${spanStart}→${spanEnd}`
+          : `x̄${layout.mean.toFixed(1)} ↓${layout.min.toFixed(1)} ↑${layout.max.toFixed(1)}${layer.units}${spreadTag} · ${spanStart.slice(5)}→${spanEnd.slice(5)}`;
+      }
     } else {
       statsEl.textContent = 'No ocean data at selected point';
     }
   }
 
+  _renderWaterLevelLegend(entry) {
+    const { wlState, panelEls, layout } = entry;
+    const { legendEl, countBadge, timeEl } = panelEls;
+    const loaded = wlState.loaded;
+    const multi = loaded.length > 1;
+    const queryMs = this.hoverMs ?? this.earth.activeTimeMs;
+
+    if (countBadge) {
+      if (wlState.pendingIds.size > 0) {
+        countBadge.textContent = `${loaded.length}/${wlState.models.length} loading`;
+      } else if (loaded.length > 1) {
+        countBadge.textContent = `${loaded.length} models`;
+      } else if (loaded.length === 1) {
+        countBadge.textContent = `${loaded[0].shortName} ${loaded[0].tier}`;
+      } else {
+        countBadge.textContent = 'masked';
+      }
+    }
+
+    if (timeEl) {
+      timeEl.textContent = this.hoverMs != null ? formatUtcShort(this.hoverMs) : '';
+    }
+
+    legendEl.textContent = '';
+
+    for (const s of loaded) {
+      const pill = document.createElement('button');
+      pill.type = 'button';
+      const isHidden = wlState.hiddenIds.has(s.modelId);
+      pill.className = isHidden ? 'ts-wl-pill is-off' : 'ts-wl-pill';
+      pill.title = `${s.tierName} (${s.productId} · ${s.varName}) — click to toggle`;
+
+      const swatch = document.createElement('span');
+      swatch.className = 'ts-dot';
+      swatch.style.background = s.color;
+
+      const label = document.createElement('span');
+      label.className = 'ts-wl-name';
+      label.textContent = `${s.shortName} ${s.resolution}`;
+
+      const valSpan = document.createElement('span');
+      valSpan.className = 'ts-wl-val';
+      let v = NaN;
+      if (
+        Number.isFinite(queryMs) &&
+        s.timesMs.length &&
+        queryMs >= s.timesMs[0] &&
+        queryMs <= s.timesMs[s.timesMs.length - 1]
+      ) {
+        const idx = findNearestTimeIndex(s.timesMs, queryMs);
+        if (idx >= 0 && Number.isFinite(s.values[idx])) {
+          const offset = wlState.demean && layout?.offsets?.has(s.modelId)
+            ? layout.offsets.get(s.modelId)
+            : 0;
+          v = s.values[idx] - offset;
+        }
+      }
+      valSpan.textContent = Number.isFinite(v) ? `${formatSigned(v, 2)} m` : '—';
+      valSpan.style.color = s.color;
+
+      pill.addEventListener('click', () => {
+        if (wlState.hiddenIds.has(s.modelId)) wlState.hiddenIds.delete(s.modelId);
+        else wlState.hiddenIds.add(s.modelId);
+        this._renderWaterLevelEntry(entry);
+      });
+
+      pill.append(swatch, label, valSpan);
+      legendEl.appendChild(pill);
+    }
+
+    for (const m of wlState.models) {
+      if (!wlState.pendingIds.has(m.id)) continue;
+      const chip = document.createElement('span');
+      chip.className = 'ts-wl-pill is-pending';
+      const swatch = document.createElement('span');
+      swatch.className = 'ts-dot';
+      swatch.style.background = m.color;
+      const txt = document.createElement('span');
+      txt.textContent = `${m.shortName}…`;
+      chip.append(swatch, txt);
+      legendEl.appendChild(chip);
+    }
+  }
+
+  _renderWaterLevelEntry(entry) {
+    const { wlState, panelEls } = entry;
+    const { canvas, statusEl, statsEl } = panelEls;
+
+    if (wlState.loaded.length === 0 && wlState.pendingIds.size > 0) {
+      statusEl.hidden = false;
+      this._renderWaterLevelLegend(entry);
+      return;
+    }
+
+    statusEl.hidden = true;
+    const layout = renderMultiSeriesCanvas(canvas, wlState, {
+      activeTimeMs: this.earth.activeTimeMs,
+      rangeMode: this.rangeMode,
+      hoverMs: this.hoverMs,
+      lat: this.selected?.lat,
+      lon: this.selected?.lon,
+    });
+    entry.layout = layout;
+    this._renderWaterLevelLegend(entry);
+
+    if (layout && layout.validCount > 0) {
+      const spanStart = formatUtcShort(layout.startMs).slice(0, 10);
+      const spanEnd = formatUtcShort(layout.endMs).slice(0, 10);
+      const datumTag = wlState.demean ? 'anomaly (−x̄)' : 'raw SSH / WL';
+      const pendingTag = wlState.pendingIds.size > 0 ? ' · loading more…' : '';
+      statsEl.textContent =
+        `↓ ${formatSigned(layout.min, 2)}  ↑ ${formatSigned(layout.max, 2)} m  ·  ${datumTag}` +
+        `  ·  ${spanStart} → ${spanEnd}${pendingTag}`;
+    } else if (wlState.pendingIds.size === 0) {
+      statsEl.textContent = 'No ocean WL data at selected point';
+    }
+  }
+
   _redrawAllCharts() {
     for (const entry of this.loadedSeries) {
-      if (entry.status === 'ready') this._renderEntry(entry);
+      if (entry.multiModel) this._renderWaterLevelEntry(entry);
+      else if (entry.status === 'ready') this._renderEntry(entry);
     }
   }
 
@@ -1022,5 +2127,6 @@ export class PointInspector {
     if (this.popupEl) this.popupEl.hidden = true;
     if (this.svgEl) this.svgEl.setAttribute('hidden', '');
     if (this.pinBadgeBtn) this.pinBadgeBtn.hidden = true;
+    this._syncDockState();
   }
 }
